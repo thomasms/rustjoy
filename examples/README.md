@@ -18,6 +18,13 @@ Together, the examples use all 14 modules that rustjoy ports.
 | `parah-leapr` | leapr | none | NJOY2016 test 22 |
 | `photon-gaminr` | reconr, gaminr, dtfr | tape30, tape32: photon data (DLC-7E) | NJOY2016 test 03, without matxsr and viewr |
 
+Two more directories, `prepro-sn119` and `prepro-pu241`, are cases for the
+PREPRO ports RECENT and SIGMA1, checked by `tests/prepro.rs`. Each holds
+`LINEAR.OUT` (made by the Fortran PREPRO LINEAR from the Sn-119 or Pu-241
+file in `endf/`), `RECENT.INP` and `SIGMA1.INP` (the cards of the nis
+pipeline) and `reference.txt` (PREPRO 2026-1 results). To run one, copy
+the directory and run `recent` and then `sigma1` in the copy.
+
 The ENDF files are copies of files in the NJOY2016 test resources
 (`tests/resources`, commit `ab27c64`).
 

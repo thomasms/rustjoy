@@ -1,0 +1,11 @@
+# PREPRO results for this case, checked by tests/prepro.rs.
+# Made with PREPRO 2026-1 (gfortran -O2, Linux x86-64).
+# Each line: SHA-256 of the masked bytes, length in bytes, file name.
+ccd2e0caa7e314ea47dbbf2d54c1215ba5e1c626a1104cbe2f28cfb5a008cde7 43219 RECENT.LST
+4308d3e4247a222ba22e89ce5319e9fad070023a218d8e03e4fc6e5e13836027 6176672 RECENT.OUT
+0c6aa7bbbeef68d38d8c0ae0b7f4f628522abb7c199909c20a028c136ab92701 5635 SIGMA1.LST
+c7adcdc5ae52f94d10d84dc7f11f273c72ca6ab53f755c78ceb4a0c490992e51 1303856 SIGMA1.OUT
+5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9 1 recent.status
+60dff52349113d3f88aa83db128e4150403dfe795442adac2907be0dba2cf75e 9115 recent.stdout
+5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9 1 sigma1.status
+0c6aa7bbbeef68d38d8c0ae0b7f4f628522abb7c199909c20a028c136ab92701 5635 sigma1.stdout

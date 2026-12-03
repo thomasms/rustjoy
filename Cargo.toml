@@ -2,7 +2,7 @@
 name = "rustjoy"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of the MODER, RECONR, BROADR, HEATR, THERMR, UNRESR, GASPR, PURR, LEAPR, MIXR, RESXSR, DTFR, GAMINR and GROUPR modules of NJOY2016"
+description = "Rust port of the MODER, RECONR, BROADR, HEATR, THERMR, UNRESR, GASPR, PURR, LEAPR, MIXR, RESXSR, DTFR, GAMINR, GROUPR and POWR modules of NJOY2016, and of the PREPRO codes RECENT and SIGMA1"
 license = "MIT AND BSD-3-Clause"
 
 [lib]

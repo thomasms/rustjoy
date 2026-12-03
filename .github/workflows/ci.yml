@@ -1,7 +1,8 @@
 # Build and test on each push and pull request.
 #
-# linux: the example decks against the stored NJOY2016 results (made on
-#   Linux x86-64), with the default threads and with one thread, and the
+# linux: the example decks against the stored NJOY2016 results and the
+#   PREPRO cases against the stored PREPRO results (made on Linux
+#   x86-64), with the default threads and with one thread, and the
 #   check of the fast number routines against the old ones.
 # macos: Apple silicon. NJOY2016 is built here with gfortran, and the port
 #   is compared with it directly (macOS libm can change the last bit of
@@ -37,6 +38,8 @@ jobs:
         run: cargo test --release --locked
       - name: Examples with one thread
         run: NJOY_THREADS=1 cargo test --release --locked --test examples
+      - name: PREPRO cases (RECENT, SIGMA1) with one thread
+        run: NJOY_THREADS=1 cargo test --release --locked --test prepro
       - name: Fast number routines against the old ones
         run: |
           cargo build --release --locked --example ffmt_check

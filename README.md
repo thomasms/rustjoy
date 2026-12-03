@@ -4,7 +4,10 @@ A Rust port of the **MODER**, **RECONR**, **BROADR**, **HEATR**, **THERMR**,
 **UNRESR**, **GASPR**, **PURR**, **LEAPR**, **MIXR**, **RESXSR**, **DTFR**,
 **GAMINR**, **GROUPR** and **POWR** modules of [NJOY2016](https://github.com/njoy/NJOY2016) (commit `ab27c64`,
 version 2016.80), with a harness that checks them against the Fortran
-program byte for byte.
+program byte for byte. It also ports two codes of the IAEA
+[PREPRO](https://www-nds.iaea.org/public/endf/prepro/) suite, **RECENT**
+and **SIGMA1** (PREPRO 2026-1), as drop-in replacements for the Fortran
+programs (see [PREPRO: RECENT and SIGMA1](#prepro-recent-and-sigma1)).
 
 * MODER converts ENDF-type tapes between text and blocked-binary form, and
   selects materials from one or more tapes onto a new tape.
@@ -513,6 +516,9 @@ versions), which is why synthetic data was needed to test them at all.
 | `mathm.f90` | `src/mathm.rs` | `erfc` with `csevl` and `initds` (SLATEC), `legndr` |
 | `endf.f90` (`skip6`, `intgio`) | `src/endf.rs` | added for HEATR and MODER |
 | `main.f90` | `src/main.rs` | banner and module loop (`moder`, `reconr`, `broadr`, `heatr`, `thermr`, `unresr`, `gaspr`, `purr`, `leapr`, `mixr`, `resxsr`, `dtfr`, `gaminr`, `groupr`, `powr`) |
+| PREPRO `recent.f` | `src/prepro/recent/` | all routines except LRF=7 (R-Matrix Limited) |
+| PREPRO `sigma1.f` | `src/prepro/sigma1.rs` | all routines |
+| PREPRO `endfio.f` | `src/prepro/endfio.rs` | ENDF I/O used by RECENT and SIGMA1 |
 | — | `src/prefetch.rs` | worker threads for the parallel prefetch (no Fortran equivalent) |
 | gfortran runtime | `src/fio.rs`, `src/ffmt.rs`, `src/fmath.rs` | sequential units, formatted I/O, `__powidf2`, libm calls |
 
@@ -523,6 +529,47 @@ Not ported (unreachable from RECONR):
 * the SAMMY Reich-Moore (`rdsammy` mode 3) resonance loop: it needs
   `Want_SAMRML_RM`, which is false in RECONR. It stops with an error message
   if it is ever reached.
+
+## PREPRO: RECENT and SIGMA1
+
+`src/prepro` ports two programs of PREPRO 2026-1:
+
+* RECENT reconstructs pointwise cross sections from the resonance
+  parameters (File 2) and adds them to the File 3 background.
+* SIGMA1 Doppler-broadens the pointwise cross sections to a temperature.
+
+They build as the programs `recent` and `sigma1` and are used like the
+Fortran programs: they read `RECENT.INP` or `SIGMA1.INP` in the current
+directory and write the tapes and listings that those files name
+(for example `RECENT.OUT` and `RECENT.LST`), with the same standard
+output.
+
+```bash
+cargo build --release
+cd /my/work/dir && /path/to/rustjoy/target/release/recent
+```
+
+`NJOY_THREADS=n` sets the number of threads for RECENT (default: the
+number of CPUs). The extra threads only calculate ahead the cross
+sections that RECENT will ask for next; the output is the same for any
+value. SIGMA1 uses one thread.
+
+The output is byte for byte the same as PREPRO 2026-1 built with
+gfortran -O2 on Linux x86-64 (`RECENT.OUT`, `SIGMA1.OUT`, the listings
+and standard output; only the execution times differ). This was checked
+on 23 TENDL-2025 nuclides, with 1 and 4 threads. On one core, RECENT
+takes about the same time as the Fortran (U-238: 80 s against 84 s) and
+SIGMA1 about 10% less (47.7 s against 53 s). RECENT with 4 threads takes
+42 s.
+
+Limit: RECENT does not yet do R-Matrix Limited resonances (LRF=7). It
+stops with the message `R-Matrix Limited (LRF=7) is not yet in this
+port.` Use the Fortran RECENT for these materials.
+
+On Apple silicon, gfortran -O2 can join a multiply and an add into one
+fused operation (FMA), which can change the last bit of some results. The
+port never does this, so it then matches PREPRO built with
+`-ffp-contract=off` (or -O0).
 
 ## Build and run
 
@@ -579,11 +626,22 @@ only: `RUSTJOY_LIVE_ONLY=1` skips the stored Linux checksums.
 NJOY=/path/to/njoy RUSTJOY_LIVE_ONLY=1 cargo test --release --test examples
 ```
 
+`tests/prepro.rs` does the same for RECENT and SIGMA1 on the
+`examples/prepro-*` cases (Sn-119 and Pu-241): it runs `recent` and then
+`sigma1` and compares the exit status, standard output, listings and
+tapes with the stored PREPRO 2026-1 results. To compare with the Fortran
+programs directly, give the directory that holds them:
+
+```bash
+PREPRO=/path/to/prepro/bin cargo test --release --test prepro
+```
+
 ### Continuous integration
 
 * `.github/workflows/ci.yml` runs on each push and pull request. On Linux
-  x86-64, it builds the port, runs the examples against the stored results
-  (with the default threads and with one thread) and runs `ffmt_check`. On
+  x86-64, it builds the port, runs the examples and the PREPRO cases
+  against the stored results (with the default threads and with one
+  thread) and runs `ffmt_check`. On
   macOS (Apple silicon), it builds NJOY2016 with gfortran and compares the
   examples with it directly.
 * `.github/workflows/equivalence.yml` runs the full comparison with
