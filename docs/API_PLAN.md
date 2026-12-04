@@ -4,8 +4,8 @@ Status: step 1 done.
 
 ## Goal
 
-Call each NJOY module (and RECENT and SIGMA1) as a function, from Rust and
-from Python, with no files:
+Call each rustjoy (NJOY) module as a function, from Rust and from Python,
+with no files:
 
 ```python
 import rustjoy
@@ -32,6 +32,8 @@ Rules:
 
 ## What we know before we start
 
+* Only the NJOY modules are in this plan. The PREPRO ports (`src/prepro`)
+  are not.
 * Global state in `src/` (not `src/prepro`): `IO_PTR` in `fio.rs` (a
   process-wide pointer to the I/O system), heatr `BACHA_S` (a cache for
   each thread), the `NJOY_THREADS` value (`util.rs`), the `fmath.rs`
@@ -41,8 +43,6 @@ Rules:
   for the whole deck. This is the Fortran SAVE behaviour.
 * Process exits: `Ctx::error` (`util.rs`, about 377 calls), `fatal_runtime`
   (`fio.rs`) and one in `groupr/weight.rs`.
-* PREPRO: a global `ENDF` pointer (`prepro/mod.rs`) and process exits in
-  `prepro/endfio.rs` and `prepro/sigma1.rs`.
 * Already checked: every example deck and the nis deck (Fe-56, Am-241,
   Li-7, Ta-181, O-16) give the same tapes when each module runs in its own
   new process. Step 1 checked the full corpus: some decks differ, because
@@ -91,8 +91,8 @@ period, and it ends with all tests passing and a local commit.
 * Remove `IO_PTR` and `flush_all_global`.
 * `main.rs` loads `tapeNN` files on first use and writes them at the end,
   as now.
-* Done when: `cargo test --release` passes (examples, PREPRO cases,
-  number checks).
+* Done when: `cargo test --release` passes (examples and number
+  checks).
 
 ### [ ] 3. Fresh state for each call (medium; exact work)
 
@@ -149,22 +149,13 @@ period, and it ends with all tests passing and a local commit.
 * pytest: the nis deck in Python gives the stored checksums.
 * CI: build wheels for Linux x86-64 and macOS arm64 (maturin action).
 
-### [ ] 8. RECENT and SIGMA1 (medium; exact work)
+### [ ] 8. Typed functions for the other modules (2 sessions; mechanical)
 
-* Remove the global `ENDF` pointer and the process exits in `src/prepro`.
-* `recent(tape, RecentOpts)` and `sigma1(tape, Sigma1Opts)`, with the
-  options of the nis cards. The `recent` and `sigma1` commands keep reading
-  `RECENT.INP` and `SIGMA1.INP`.
-* Add them to the Python package.
-* Done when: `tests/prepro.rs` passes, and API output = command output.
-
-### [ ] 9. Typed functions for the other modules (2 sessions; mechanical)
-
-* 9a: thermr, purr, leapr, mixr, resxsr.
-* 9b: dtfr, gaminr, groupr, powr.
+* 8a: thermr, purr, leapr, mixr, resxsr.
+* 8b: dtfr, gaminr, groupr, powr.
 * Each one also in Python, with a test against the command.
 
-### [ ] 10. Use it in nis (optional; small)
+### [ ] 9. Use it in nis (optional; small)
 
 * Replace the NJOY subprocess in `nisdata/pipeline.py` with calls to the
   Python package. Keep the old path as an option.
