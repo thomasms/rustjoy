@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 and 2 done.
+Status: steps 1 to 3 done.
 
 ## Goal
 
@@ -34,12 +34,15 @@ Rules:
 
 * Only the NJOY modules are in this plan. The PREPRO ports (`src/prepro`)
   are not.
-* Global state in `src/` (not `src/prepro`): heatr `BACHA_S` (a cache for
-  each thread), the `NJOY_THREADS` value (`util.rs`), the `fmath.rs`
-  function pointer and the `OnceLock` constant tables (`util.rs`,
-  `mathm.rs`).
-* Module structs (`Reconr`, `Heatr`, ...) are made once in `main.rs` and live
-  for the whole deck. This is the Fortran SAVE behaviour.
+* Global state in `src/` (not `src/prepro`): only values that do not change
+  the results: the `fmath.rs` function pointer, the `OnceLock` constant
+  tables (`util.rs`, `mathm.rs`), the prefetch panic hook and the
+  `NJOY_PF_STATS` debug switch. Since step 3 the thread count is
+  `Ctx::threads` (from `Options`), and the heatr `bacha` cache is in
+  `Heatr`.
+* Module structs (`Reconr`, `Heatr`, ...) live in a `deck::DeckState`. The
+  `rustjoy` command keeps one for the whole deck (the Fortran SAVE
+  behaviour); `deck::run_module` makes a new one for each call.
 * Errors: `Ctx::error` (`util.rs`, about 377 calls) and `fatal_runtime`
   (`fio.rs`, also used by `groupr/weight.rs`). Since step 2 both unwind
   with a `fio::Exit` value; only `main.rs` exits the process.
@@ -98,7 +101,7 @@ with all tests passing and a local commit.
 * Done when: `cargo test --release` passes (examples and number
   checks).
 
-### [ ] 3. Fresh state for each call (medium; exact work)
+### [x] 3. Fresh state for each call (medium; exact work)
 
 * `rustjoy::run_module(name, cards, tapes, &Options) -> Output` with
   `Output { tapes, listing, terminal }`. A new module struct and a new
@@ -233,3 +236,36 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   the same tapes, listing, stdout, stderr and exit code on all 27 corpora
   (1594 of 1595 cases; moder `10_2_a` cannot run, because its setup deck
   fails in the Fortran NJOY).
+
+### Step 3 (done)
+
+* `src/deck.rs`: `run_module(name, cards, tapes, &Options) -> Output`,
+  `Options { threads }` (default: the number of CPUs) and
+  `Output { tapes, listing, terminal }`. `tapes` in and out are by file
+  name (`"tape20"` -> `Tape`); `Output::tapes` holds only the tapes that
+  the module wrote. `cards` are the cards after the module name, without
+  `stop`. The listing has no banner.
+* `DeckState` holds the whole `Ctx` (I/O, deck input, listing, `endf`
+  variables such as `nsh`) and the 14 module structs.
+  `DeckState::run_module(name)` runs one module, which reads its cards from
+  the deck input. Difference from the plan text: `run_module` (the API)
+  does not take a `&mut DeckState`; it makes its own. A deck is read as one
+  stream of cards (a module reads as many cards as it needs), so the
+  command cannot cut it into one card list for each module; it calls
+  `DeckState::run_module` instead, with the same state as before.
+* Terminal output: `Io::term` is `Some(buffer)` in the API, `None` (standard
+  output, as before) in the command.
+* Threads: `Ctx::threads` replaces `util::threads()` in reconr, broadr,
+  thermr, purr and leapr. The command sets it from `NJOY_THREADS`
+  (`util::threads_from_env`). `util::threads()` stays only for
+  `src/prepro`.
+* An error still unwinds out of `run_module` with `fio::Exit` (step 4).
+* `tests/api.rs`: the `sn119-heatr` deck run module by module through the
+  API gives the reference tapes of NJOY2016; the same call twice gives the
+  same bytes and leaves the input tape unchanged; 4 calls on 4 threads at
+  the same time (reconr with 2 worker threads each, and heatr) give the
+  same bytes as one call. The test masks moved to `tests/common`.
+* Checked: `cargo test --release` passes. Still to confirm:
+  `tools/split_check.py` with the new binary gives the same result as
+  step 1 for every case, and the step 2 and step 3 binaries give the same
+  files on all 27 corpora (`NJOY_THREADS=2`).

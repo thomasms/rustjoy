@@ -10,10 +10,8 @@
 //! `dtfr`, `gaminr`, `groupr` and `powr` modules (and `--` comment cards)
 //! are supported.
 
-use rustjoy::{
-    broadr, dtfr, endf, ffmt, fio, gaminr, gaspr, groupr, heatr, leapr, mixr, moder, powr, purr, reconr, resxsr,
-    tape, thermr, unresr, util,
-};
+use rustjoy::deck::{DeckState, Options};
+use rustjoy::{ffmt, fio, tape, util};
 
 use std::io::Read;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -30,8 +28,8 @@ fn main() {
     // A tape is read from its file the first time a unit opens it.
     let tapes = tape::TapeStore::with_source(Box::new(|name| std::fs::read(name).ok()));
     let io = fio::Io::new(input, tapes);
-    let mut ctx = endf::Ctx::new(io);
-    ctx.npage = (ctx.npage / 102) * 102;
+    let opts = Options { threads: util::threads_from_env() };
+    let mut deck = DeckState::new(io, &opts);
 
     let date = util::dater();
     let time = util::wclock();
@@ -58,26 +56,26 @@ fn main() {
         d = date,
         t = time
     );
-    ctx.io.so(&hdr);
-    ctx.io.se(&format!("\n njoy {} {}{}{} {}\n {}", VERS, VDAY, " ".repeat(38), date, time, star77));
+    deck.ctx.io.so(&hdr);
+    deck.ctx.io.se(&format!("\n njoy {} {}{}{} {}\n {}", VERS, VDAY, " ".repeat(38), date, time, star77));
 
-    match catch_unwind(AssertUnwindSafe(|| run_deck(&mut ctx))) {
+    match catch_unwind(AssertUnwindSafe(|| run_deck(&mut deck))) {
         Ok(()) => {
-            let secs = ctx.timer();
-            ctx.io.se(&format!("{}{}s\n {}", " ".repeat(69), ffmt::f(secs, 8, 1), star77));
-            finish(&mut ctx);
+            let secs = deck.ctx.timer();
+            deck.ctx.io.se(&format!("{}{}s\n {}", " ".repeat(69), ffmt::f(secs, 8, 1), star77));
+            finish(&mut deck.ctx.io);
         }
         Err(p) => match p.downcast::<fio::Exit>() {
             // `error` (stop 77) or a run-time error of the Fortran library
             Ok(e) => {
-                finish(&mut ctx);
+                finish(&mut deck.ctx.io);
                 eprintln!("{}", e.message);
                 std::process::exit(e.code);
             }
             // a panic (a bug): the files of the units that were closed are
             // written, as they were written at the close
             Err(p) => {
-                ctx.io.tapes.write_changes_to(Path::new("."));
+                deck.ctx.io.tapes.write_changes_to(Path::new("."));
                 resume_unwind(p);
             }
         },
@@ -86,30 +84,17 @@ fn main() {
 
 /// The end of the program: write the listing, and the tapes that the run
 /// wrote or deleted (with the units that are still open).
-fn finish(ctx: &mut endf::Ctx) {
-    ctx.io.flush_all();
-    let _ = std::fs::write("output", &ctx.io.out);
-    ctx.io.tapes.write_changes_to(Path::new("."));
+fn finish(io: &mut fio::Io) {
+    io.flush_all();
+    let _ = std::fs::write("output", &io.out);
+    io.tapes.write_changes_to(Path::new("."));
 }
 
-/// Run the modules of the deck up to `stop`.
-fn run_deck(ctx: &mut endf::Ctx) {
-    let mut rc = reconr::Reconr::new();
-    let mut br = broadr::Broadr::new();
-    let mut ht = heatr::Heatr::new();
-    let mut md = moder::Moder::new();
-    let mut tm = thermr::Thermr::new();
-    let mut ur = unresr::Unresr::new();
-    let mut pu = purr::Purr::new();
-    let mut lp = leapr::Leapr::new();
-    let mut mx = mixr::Mixr::new();
-    let mut rx = resxsr::Resxsr::new();
-    let mut dt = dtfr::Dtfr::new();
-    let mut gm = gaminr::Gaminr::new();
-    let mut gr = groupr::Groupr::new();
-    let mut pw = powr::Powr::new();
+/// Run the modules of the deck up to `stop`. The modules share one
+/// `DeckState`, as in NJOY2016.
+fn run_deck(deck: &mut DeckState) {
     loop {
-        let v = ctx.io.input.read(&[fio::Kind::Char(6)]);
+        let v = deck.ctx.io.input.read(&[fio::Kind::Char(6)]);
         // a null value leaves the variable unchanged (blank on first read)
         let module = match &v[0] {
             Some(x) => x.chars(),
@@ -119,57 +104,6 @@ fn run_deck(ctx: &mut endf::Ctx) {
         if m == "stop" {
             break;
         }
-        match m {
-            "reconr" => {
-                rc.reconr(ctx);
-            }
-            "broadr" => {
-                br.broadr(ctx);
-            }
-            "heatr" => {
-                ht.heatr(ctx);
-            }
-            "moder" => {
-                md.moder(ctx);
-            }
-            "thermr" => {
-                tm.thermr(ctx);
-            }
-            "unresr" => {
-                ur.unresr(ctx);
-            }
-            "gaspr" => {
-                gaspr::gaspr(ctx);
-            }
-            "purr" => {
-                pu.purr(ctx);
-            }
-            "leapr" => {
-                lp.leapr(ctx);
-            }
-            "mixr" => {
-                mx.mixr(ctx);
-            }
-            "resxsr" => {
-                rx.resxsr(ctx);
-            }
-            "dtfr" => {
-                dt.dtfr(ctx);
-            }
-            "groupr" => {
-                gr.groupr(ctx);
-            }
-            "powr" => {
-                pw.powr(ctx);
-            }
-            "gaminr" => {
-                gm.gaminr(ctx);
-            }
-            "--" => {}
-            _ => {
-                let strng = format!("illegal module name---{}", ffmt::a(&module, 6));
-                ctx.error("njoy", &strng, " ");
-            }
-        }
+        deck.run_module(m);
     }
 }

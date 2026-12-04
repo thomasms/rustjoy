@@ -837,7 +837,7 @@ impl Leapr {
                 // parallel (see `trans_pre`); sb is then set at the end of
                 // the alpha to what the serial loop leaves in it.
                 let nbt = nsd;
-                let (pre, info) = trans_pre(&sd, nbt, delta, &lap, &betan, nbeta, ndmax, al, f0, &sb);
+                let (pre, info) = trans_pre(&sd, nbt, delta, &lap, &betan, nbeta, ndmax, al, f0, &sb, c.threads);
                 let mut sbw: Option<RV> = None;
                 for ibeta in 1..=nbeta {
                     let mut jprt = (ibeta - 1) % self.nbint + 1;
@@ -2731,8 +2731,8 @@ fn trans_beta(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn trans_pre(
     sd: &RV, nbt: i32, delta: f64, lap: &[f64], betan: &RV, nbeta: i32, ndmax: i32, al: f64, f0: f64, base: &RV,
+    nth: usize,
 ) -> (Vec<Option<(f64, f64, f64)>>, Vec<(f64, i32)>) {
-    let nth = crate::util::threads();
     if nth <= 1 || nbeta < 2 || (nbeta as i64) * (nbt as i64) < 200_000 {
         return (Vec::new(), Vec::new());
     }

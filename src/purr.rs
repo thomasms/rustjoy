@@ -1873,7 +1873,7 @@ impl Purr {
                     gfr: w.gfr[..n].to_vec(),
                 });
             }
-            self.accum_all(w, &ladders, ntemp, ne, rpi);
+            self.accum_all(w, &ladders, ntemp, ne, rpi, c.threads);
 
             //--eliminate negative elastic cross sections; reset to 1 microbarn
             for itemp in 1..=ntemp {
@@ -2281,7 +2281,7 @@ impl Purr {
     /// (loop 210 of unrest for all sequences, temperatures and resonances).
     /// The energy points are split into blocks, one for each thread; see
     /// `accum_block`.
-    fn accum_all(&self, w: &mut Work, lads: &[Ladder], ntemp: i32, ne: i32, rpi: f64) {
+    fn accum_all(&self, w: &mut Work, lads: &[Ladder], ntemp: i32, ne: i32, rpi: f64, nthreads: usize) {
         let tabs = Tabs {
             tr: &self.tr,
             ti: &self.ti,
@@ -2297,7 +2297,7 @@ impl Purr {
         let cap = &mut w.cap.v[..neu * nt];
         let fis = &mut w.fis.v[..neu * nt];
         let els = &mut w.els.v[..neu * nt];
-        let nth = crate::util::threads().min(neu / 500).max(1);
+        let nth = nthreads.min(neu / 500).max(1);
         if nth == 1 {
             accum_block(&tabs, lads, es, ne, ntemp, nt, rpi, 1, ne, cap, fis, els);
             return;

@@ -2826,9 +2826,8 @@ fn epm_energy(inp: &CeIn, c: &mut Ctx, ie: i32) -> EpmOut {
 /// is the default (not ok) and the main program computes that energy itself,
 /// so the output never depends on the threads.
 fn ce_workers<R: Send + Default + 'static>(
-    inp: &std::sync::Arc<CeIn>, nne: i32, f: fn(&CeIn, &mut Ctx, i32) -> R,
+    inp: &std::sync::Arc<CeIn>, nne: i32, f: fn(&CeIn, &mut Ctx, i32) -> R, nthr: usize,
 ) -> Option<crate::prefetch::RunAhead<R>> {
-    let nthr = crate::util::threads();
     if nthr <= 1 || nne < 2 {
         return None;
     }
@@ -3251,7 +3250,7 @@ impl Thermr {
 
             //--loop over given incident energy grid.
             let inp = std::sync::Arc::new(CeIn { sp: sp.clone(), nl, nnl, nbeta, jmax, tev, tol, temp });
-            let mut ra = ce_workers(&inp, nne, emu_energy);
+            let mut ra = ce_workers(&inp, nne, emu_energy, c.threads);
             let mut jnz = 0i32;
             for ie in 1..=nne {
                 let iu = ie as usize;
@@ -3388,7 +3387,7 @@ impl Thermr {
                 c.error("sig", "illegal option.", " ");
             }
             let inp = std::sync::Arc::new(CeIn { sp: sp.clone(), nl, nnl, nbeta, jmax, tev, tol, temp });
-            let mut ra = ce_workers(&inp, nne, epm_energy);
+            let mut ra = ce_workers(&inp, nne, epm_energy, c.threads);
             for ie in 1..=nne {
                 let iu = ie as usize;
                 let o = match ra.as_mut().and_then(|r| r.take(ie as usize)) {

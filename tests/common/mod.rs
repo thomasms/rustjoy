@@ -1,4 +1,5 @@
 //! Helpers shared by the integration tests.
+#![allow(dead_code)]
 
 // ---------------------------------------------------------------------------
 // SHA-256 (FIPS 180-4), so that the test needs no dependencies.
@@ -47,4 +48,121 @@ pub fn sha256_hex(data: &[u8]) -> String {
         }
     }
     h.iter().map(|x| format!("{:08x}", x)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Masks: the same rules as mask_text and mask_tape in tools/compare.py.
+
+/// Mask CPU times at line ends (`[ 0-9.-]{8}s` that reads as `f8.1`), and
+/// `date: 99/99/99`, `time: 99:99:99` and `99/99/99 99:99:99` (9: a digit).
+pub fn mask_text(b: &[u8]) -> Vec<u8> {
+    let mut lines: Vec<Vec<u8>> = b.split(|&c| c == b'\n').map(|l| l.to_vec()).collect();
+    for line in &mut lines {
+        let n = line.len();
+        if n >= 9 && line[n - 1] == b's' {
+            let f = &line[n - 9..n - 1];
+            if f.iter().all(|c| b" 0123456789.-".contains(c)) && is_time_field(f) {
+                line.splice(n - 9.., b"#time#s".iter().copied());
+            }
+        }
+    }
+    let mut out = lines.join(&b'\n');
+    replace_pattern(&mut out, b"date: 99/99/99", b"date: ##/##/##");
+    replace_pattern(&mut out, b"time: 99:99:99", b"time: ##:##:##");
+    replace_pattern(&mut out, b"99/99/99 99:99:99", b"##/##/## ##:##:##");
+    out
+}
+
+/// `^ *-?\d+\.\d$`
+fn is_time_field(f: &[u8]) -> bool {
+    let s = f.iter().position(|&c| c != b' ').unwrap_or(f.len());
+    let mut t = &f[s..];
+    if t.first() == Some(&b'-') {
+        t = &t[1..];
+    }
+    let n = t.len();
+    n >= 3
+        && t[n - 2] == b'.'
+        && t[n - 1].is_ascii_digit()
+        && t[..n - 2].iter().all(u8::is_ascii_digit)
+}
+
+/// Replace each match of `pat` (`9` is any digit, other bytes match
+/// themselves) from left to right, without overlaps, with `with`.
+fn replace_pattern(b: &mut Vec<u8>, pat: &[u8], with: &[u8]) {
+    let n = pat.len();
+    let mut i = 0;
+    while i + n <= b.len() {
+        let hit = pat.iter().zip(&b[i..i + n]).all(|(&p, &c)| if p == b'9' { c.is_ascii_digit() } else { p == c });
+        if hit {
+            b.splice(i..i + n, with.iter().copied());
+            i += with.len();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn int_at(b: &[u8], i: usize) -> i32 {
+    i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// A gfortran unformatted sequential file: 4-byte record lengths before and
+/// after each record.
+pub fn is_unformatted(b: &[u8]) -> bool {
+    if b.len() < 8 {
+        return false;
+    }
+    let n = int_at(b, 0);
+    n > 0 && (n as usize) + 8 <= b.len() && b[4 + n as usize..8 + n as usize] == b[..4]
+}
+
+/// Mask bytes 68..135 of the tape-label record and of each 136-byte
+/// Hollerith card in binary MF1/MT451 records.
+pub fn mask_tape(b: &[u8]) -> Vec<u8> {
+    let mut b = b.to_vec();
+    if !is_unformatted(&b) {
+        return b;
+    }
+    let mut off = 0;
+    let mut first = true;
+    let mut in_hol = false;
+    while off + 4 <= b.len() {
+        let n = int_at(&b, off) as usize;
+        let d0 = off + 4;
+        if d0 + 20 > b.len() {
+            break;
+        }
+        let (mf, mt, nb, nw) = (int_at(&b, d0 + 4), int_at(&b, d0 + 8), int_at(&b, d0 + 12), int_at(&b, d0 + 16));
+        let data = d0 + 20;
+        let zero = |b: &mut Vec<u8>, from: usize| {
+            for x in &mut b[from + 68..from + 136] {
+                *x = 0;
+            }
+        };
+        if first {
+            if mf == 0 && mt == 0 && nw == 17 && n == 20 + 136 {
+                zero(&mut b, data);
+            }
+            first = false;
+        } else if mf == 1 && mt == 451 {
+            let mut blocks = None;
+            if !in_hol && nw > 6 && (nw - 6) % 17 == 0 && n == 20 + 8 * nw as usize {
+                blocks = Some((data + 48, (nw - 6) / 17));
+                in_hol = nb > 0;
+            } else if in_hol && nw % 17 == 0 {
+                blocks = Some((data, nw / 17));
+                in_hol = nb > 0;
+            }
+            if let Some((at, ncard)) = blocks {
+                for k in 0..ncard as usize {
+                    zero(&mut b, at + 136 * k);
+                }
+            }
+        } else {
+            in_hol = false;
+        }
+        off += 8 + n;
+    }
+    b
 }

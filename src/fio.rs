@@ -137,6 +137,9 @@ pub struct Io {
     pub quiet: bool,
     /// set in worker mode when anything tried to write
     pub touched: bool,
+    /// the terminal output (nsyse), when it is kept here; None: it goes to
+    /// standard output
+    pub term: Option<Vec<u8>>,
 }
 
 /// Payload of the unwind that `Ctx::error` starts in worker mode.
@@ -151,6 +154,7 @@ impl Io {
             input: ListInput::new(input_text),
             quiet: false,
             touched: false,
+            term: None,
         })
     }
 
@@ -167,6 +171,7 @@ impl Io {
             input: ListInput::new(Vec::new()),
             quiet: true,
             touched: false,
+            term: None,
         })
     }
 
@@ -185,6 +190,11 @@ impl Io {
     pub fn se(&mut self, s: &str) {
         if self.quiet {
             self.touched = true;
+            return;
+        }
+        if let Some(t) = &mut self.term {
+            t.extend_from_slice(s.as_bytes());
+            t.push(b'\n');
             return;
         }
         let stdout = std::io::stdout();

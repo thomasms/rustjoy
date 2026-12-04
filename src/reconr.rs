@@ -3011,7 +3011,7 @@ impl Reconr {
     /// Panel p is the interval between nodes p and p+1.
     fn pf_init(&mut self, c: &mut Ctx, ngrid: i32, ngr: i32) {
         self.pf = PfSlot(None);
-        let nthr = crate::util::threads();
+        let nthr = c.threads;
         if nthr < 2 || !self.pf_supported() {
             return;
         }

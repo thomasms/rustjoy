@@ -260,7 +260,12 @@ struct GambarS {
 }
 
 /// HEATR module variables.
+/// The parts of `bacha` that do not depend on e or ep, by (iza1i, iza2, izat).
+type BachaCache = std::collections::HashMap<(i32, i32, i32), (f64, f64, f64, f64, f64)>;
+
 pub struct Heatr {
+    /// a cache for `bacha` (values only; it does not change the results)
+    bacha_s: BachaCache,
     nendf: i32,
     nin: i32,
     nout: i32,
@@ -396,6 +401,7 @@ fn e14_lines(vals: &[f64], k: usize) -> String {
 impl Heatr {
     pub fn new() -> Self {
         Heatr {
+            bacha_s: BachaCache::new(),
             nendf: 0,
             nin: 0,
             nout: 0,
@@ -5070,7 +5076,7 @@ impl Heatr {
                 c.terp1(x1, y1, x2, y2, ep, &mut r, lep);
             }
             let iza2 = nint(self.zap);
-            let aa = bacha(c, self.izap, iza2, self.izat, enow, ep);
+            let aa = bacha(c, &mut self.bacha_s, self.izap, iza2, self.izat, enow, ep);
             t = aa * (cosh(aa * w) + r * sinh(aa * w)) / (2.0 * sinh(aa));
             t *= ss;
             if t < zero {
@@ -5183,7 +5189,7 @@ impl Heatr {
             let ss = cnow[inow + 1];
             let r = cnow[inow + 2];
             let iza2 = nint(self.zap);
-            let aa = bacha(c, self.izap, iza2, self.izat, enow, *epnext);
+            let aa = bacha(c, &mut self.bacha_s, self.izap, iza2, self.izat, enow, *epnext);
             t = aa * (cosh(aa * w) + r * sinh(aa * w)) / (2.0 * sinh(aa));
             t *= ss;
             if t < zero {
@@ -5354,20 +5360,15 @@ impl Heatr {
     }
 }
 
-thread_local! {
-    // the parts of bacha that do not depend on e or ep, by (iza1i, iza2, izat)
-    static BACHA_S: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), (f64, f64, f64, f64, f64)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
 /// `bacha`: the Kalbach a parameter.
-fn bacha(c: &mut Ctx, iza1i: i32, iza2: i32, izat: i32, e: f64, ep: f64) -> f64 {
+#[allow(clippy::too_many_arguments)]
+fn bacha(c: &mut Ctx, cache: &mut BachaCache, iza1i: i32, iza2: i32, izat: i32, e: f64, ep: f64) -> f64 {
     let key = (iza1i, iza2, izat);
-    let (aa, ac, ab, sa, sb) = match BACHA_S.with(|m| m.borrow().get(&key).copied()) {
-        Some(v) => v,
+    let (aa, ac, ab, sa, sb) = match cache.get(&key) {
+        Some(v) => *v,
         None => {
             let v = bacha_s(c, iza1i, iza2, izat);
-            BACHA_S.with(|m| m.borrow_mut().insert(key, v));
+            cache.insert(key, v);
             v
         }
     };

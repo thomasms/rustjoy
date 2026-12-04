@@ -1663,7 +1663,7 @@ impl Broadr {
         is = 2;
         // worker threads compute bsigma values ahead (exact; see BsCache)
         if !(lbl == 110 && self.bn_es[1] > self.thnmax) {
-            self.bpf_init(e, s, k, klast);
+            self.bpf_init(e, s, k, klast, c.threads);
         }
         let mut pidx = 0usize;
         loop {
@@ -2219,9 +2219,8 @@ impl Broadr {
     /// Set up the prefetch for the broadn loop that starts with node k,
     /// klast (the stack already holds the lower node). Panel p (from 1) is
     /// the interval between nodes p-1 and p.
-    fn bpf_init(&mut self, e: &RV, s: &RM, k: i32, klast: i32) {
+    fn bpf_init(&mut self, e: &RV, s: &RM, k: i32, klast: i32, nthr: usize) {
         self.bpf = BpfSlot(None);
-        let nthr = crate::util::threads();
         if nthr < 2 {
             return;
         }

@@ -43,6 +43,9 @@ pub struct Ctx {
     g1: GetySave,
     g2: GetySave,
     pub t0: std::time::Instant,
+    /// number of threads for the work that runs ahead in parallel (1: none);
+    /// the results do not depend on it
+    pub threads: usize,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -393,6 +396,7 @@ impl Ctx {
             g1: GetySave::default(),
             g2: GetySave::default(),
             t0: std::time::Instant::now(),
+            threads: 1,
         }
     }
 
