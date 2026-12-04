@@ -20,10 +20,12 @@ run first with the program given by --setup (the Fortran njoy), and the two
 ways start from the tapes that it made. Cases with fewer than two rustjoy
 modules after that are skipped: they test nothing here.
 
-Usage: split_check.py RUSTJOY CORPUS_DIR WORK_DIR [--setup NJOY] [--jobs N] [case ...]
+Usage: split_check.py RUSTJOY CORPUS_DIR WORK_DIR [--setup NJOY] [--jobs N] [--keep] [case ...]
 
-WORK_DIR must not exist. Nothing is deleted. The results are in
-WORK_DIR/results.json, and the last line printed is the summary.
+WORK_DIR must not exist. The results are in WORK_DIR/results.json, and the
+last line printed is the summary. When a case gives the same files both ways,
+its copies (WORK_DIR/CASE) are deleted to save disk space, unless --keep is
+given. Cases that differ keep their files. Nothing else is deleted.
 """
 import argparse
 import json
@@ -85,7 +87,7 @@ def masked(path):
 
 
 def check_case(args):
-    rust, setup, case_dir, work = args
+    rust, setup, case_dir, work, keep = args
     name = os.path.basename(case_dir)
     base = os.path.join(work, name)
     os.makedirs(base)
@@ -96,6 +98,14 @@ def check_case(args):
     last_other = max((i for i, b in enumerate(bl) if b[0] in OTHER), default=-1)
     first, rest = bl[:last_other + 1], bl[last_other + 1:]
     res = {"case": name, "modules": [m for m, _ in rest]}
+    res.update(compare_case(rust, setup, case_dir, base, first, rest))
+    if res["status"] in ("identical", "skipped") and not keep:
+        shutil.rmtree(base)  # only the copies that this case made
+    return res
+
+
+def compare_case(rust, setup, case_dir, base, first, rest):
+    res = {}
     if len(rest) < 2:
         res["status"] = "skipped"
         res["why"] = "fewer than two rustjoy modules"
@@ -152,6 +162,7 @@ def main():
     ap.add_argument("cases", nargs="*")
     ap.add_argument("--setup")
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
+    ap.add_argument("--keep", action="store_true", help="keep the copies of identical cases")
     a = ap.parse_args()
     if os.path.exists(a.work):
         sys.exit("%s exists: give a new work directory (nothing is deleted)" % a.work)
@@ -161,7 +172,7 @@ def main():
     corpus = os.path.abspath(a.corpus)
     names = a.cases or sorted(d for d in os.listdir(corpus)
                               if os.path.exists(os.path.join(corpus, d, "run.input")))
-    jobs = [(rust, setup, os.path.join(corpus, n), os.path.abspath(a.work)) for n in names]
+    jobs = [(rust, setup, os.path.join(corpus, n), os.path.abspath(a.work), a.keep) for n in names]
     results = []
     with multiprocessing.Pool(a.jobs) as pool:
         for r in pool.imap_unordered(check_case, jobs):
