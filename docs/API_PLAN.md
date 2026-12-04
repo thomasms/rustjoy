@@ -265,7 +265,8 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   same bytes and leaves the input tape unchanged; 4 calls on 4 threads at
   the same time (reconr with 2 worker threads each, and heatr) give the
   same bytes as one call. The test masks moved to `tests/common`.
-* Checked: `cargo test --release` passes. Still to confirm:
-  `tools/split_check.py` with the new binary gives the same result as
-  step 1 for every case, and the step 2 and step 3 binaries give the same
-  files on all 27 corpora (`NJOY_THREADS=2`).
+* Checked: `cargo test --release` passes. `tools/split_check.py` with the
+  new binary gives the same result as step 1 for each of the 1591 cases.
+  The step 2 and step 3 binaries give the same tapes, listing, stdout,
+  stderr and exit code on all 27 corpora with `NJOY_THREADS=2` (1594 of
+  1595 cases; moder `10_2_a` cannot run, see step 2).
