@@ -57,8 +57,9 @@ Each step is small enough to finish within one usage period, and it ends
 with all tests passing and a local commit.
 
 * All steps go on one branch, `api-plan-step1`, and one pull request
-  (thomasms/rustjoy#4). Commits are pushed to that branch only when you
-  say so. `main` is pushed only when you say "push to main".
+  (thomasms/rustjoy#4). Each finished step is pushed to that branch (the
+  user agreed to this). `main` is pushed only when the user says "push to
+  main".
 * Between steps, run `/compact` (or start a new session). A long
   conversation costs more, because each tool call reads it again. After
   `/compact`, say: "Do step N of docs/API_PLAN.md". The work reads this
