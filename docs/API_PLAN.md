@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: planned, not started.
+Status: step 1 done.
 
 ## Goal
 
@@ -45,8 +45,9 @@ Rules:
   `prepro/endfio.rs` and `prepro/sigma1.rs`.
 * Already checked: every example deck and the nis deck (Fe-56, Am-241,
   Li-7, Ta-181, O-16) give the same tapes when each module runs in its own
-  new process. So fresh state for each call is probably safe. Step 1 checks
-  this on the full corpus.
+  new process. Step 1 checked the full corpus: some decks differ, because
+  NJOY2016 itself carries state from one module call to the next (see
+  "Notes").
 * `fio.rs` already holds every unit in memory as records. Files are read
   when a unit is opened and written when it is closed.
 
@@ -69,7 +70,7 @@ period, and it ends with all tests passing and a local commit.
 
 ## Steps
 
-### [ ] 1. Safety check on the full corpus (small; mechanical)
+### [x] 1. Safety check on the full corpus (small; mechanical)
 
 * Add `tools/split_check.py`: run a deck in one process, then run each
   module in its own new process, and compare all tapes. (A first version is
@@ -101,10 +102,16 @@ period, and it ends with all tests passing and a local commit.
 * `Options { threads }` replaces the `NJOY_THREADS` value inside the
   library (the command still reads the variable and passes it on).
 * Move heatr `BACHA_S` into the heatr state for the call.
-* `main.rs` becomes a loop of `run_module` calls.
+* The state that NJOY2016 carries between module calls (see the step 1
+  notes) goes into one `DeckState` value. `run_module` takes
+  `&mut DeckState`. An API call makes a new one (so the result is the same as
+  NJOY running that module alone). `main.rs` becomes a loop of
+  `run_module` calls that share one `DeckState`, so the command output
+  stays the same as NJOY2016.
 * New tests: the same call twice gives the same bytes; 4 calls on 4 threads
   at the same time give the same bytes as one call.
-* Done when: all tests pass and step 1's check still finds no difference.
+* Done when: all tests pass, and `tools/split_check.py` gives the same
+  results as in step 1 (only the cases listed in the notes differ).
 
 ### [ ] 4. Errors become `Result` (medium; exact work)
 
@@ -165,3 +172,37 @@ period, and it ends with all tests passing and a local commit.
 ## Notes
 
 (Each step adds what the next step must know here.)
+
+### Step 1 (done)
+
+`tools/split_check.py` ran on all 27 corpora of `tools/run_all.sh`
+(NJOY_THREADS=1; decks with acer, errorr, ... start from tapes that the
+Fortran NJOY made). 1591 cases: 1093 identical, 428 skipped (fewer than two
+rustjoy modules), 70 differ. For each case that differs, the Fortran NJOY2016
+gives the same difference, and rustjoy matches the Fortran in both ways
+(checked on all 8 cases that are not nsh cases). So the differences are
+NJOY2016 behaviour, not rustjoy errors. The state that carries over:
+
+| State | Where | Effect | Cases |
+|---|---|---|---|
+| `nsh` (endf module) | `tpidio` | Sequence number of the tape label line of a text output tape. It counts up through the deck. | 62: moder 4, gaspr 5, gaspr-var 53 (line 1 only) |
+| `elim` (SAVE, initial value) | reconr `lunion` | Keeps the smallest `eresr` of all materials so far, so the energy grid of a later material changes. | mixr-var: max, miss_18, miss_first, pair_pu |
+| `nz`, gtflx/gpanel/gtff saved locals | gaminr | A second gaminr call gives a different output tape. | gaminr-var: t_two |
+| `nx` (SAVE) | resxsr | A second resxsr call gives a different tape, or a runtime error. | resxsr-var: again, err_again |
+| allocated module arrays | powr | A second powr call stops: "Attempting to allocate already allocated variable" (exit 2). | powr-var: err_c_twice |
+
+The `nsh` and `elim` rows were isolated exactly (`elim` by resetting
+fields one by one). For gaminr, resxsr and powr, the rows name the saved
+state of the module; the exact field was not isolated. Step 3 moves all the
+saved state of each module into `DeckState`, so this is enough.
+
+(Results: scratchpad of the step 1 session, `step1/s-*/results.json`;
+not kept.)
+
+Decision for the API (step 3): an API call starts from new state, so it gives
+the same result as NJOY running that module alone, and two calls with the
+same inputs give the same bytes. The `rustjoy` command keeps one
+`DeckState` for the whole deck, so its output stays the same as NJOY2016.
+
+The nis deck has one call of each module except heatr (two calls on
+different tapes). Its split run gave the same tapes, so it is not affected.
