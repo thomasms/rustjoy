@@ -276,7 +276,8 @@ extern "C" {
 }
 
 impl Ctx {
-    /// `error`: print message and `stop 77`.
+    /// `error`: print message and `stop 77` (an unwind with
+    /// `fio::Exit { code: 77 }`).
     pub fn error(&mut self, from: &str, mess1: &str, mess2: &str) -> ! {
         if self.io.quiet {
             // worker thread: give up this value; the main program computes
@@ -296,9 +297,9 @@ impl Ctx {
             self.io.se(&format!("{}{}", " ".repeat(22), m2));
         }
         self.io.se(" ");
-        self.io.flush_all();
-        eprintln!("STOP 77");
-        std::process::exit(77);
+        // the program that runs the deck saves the units and the listing,
+        // then writes the message and exits with the code
+        std::panic::resume_unwind(Box::new(crate::fio::Exit { code: 77, message: "STOP 77".to_string() }));
     }
 
     /// `mess`: print a message and continue.
@@ -365,7 +366,7 @@ impl Ctx {
         } else if new != 1 {
             self.io.open(nun, formatted, Status::Old, Some(&fname));
         } else {
-            let _ = std::fs::remove_file(&fname);
+            self.io.tapes.remove(&fname);
             self.io.open(nun, formatted, Status::New, Some(&fname));
         }
     }

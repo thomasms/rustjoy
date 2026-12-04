@@ -10,9 +10,14 @@
 //! `dtfr`, `gaminr`, `groupr` and `powr` modules (and `--` comment cards)
 //! are supported.
 
-use rustjoy::{broadr, dtfr, endf, ffmt, fio, gaminr, gaspr, groupr, heatr, leapr, mixr, moder, powr, purr, reconr, resxsr, thermr, unresr, util};
+use rustjoy::{
+    broadr, dtfr, endf, ffmt, fio, gaminr, gaspr, groupr, heatr, leapr, mixr, moder, powr, purr, reconr, resxsr,
+    tape, thermr, unresr, util,
+};
 
 use std::io::Read;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::path::Path;
 
 const VERS: &str = "2016.80 ";
 const VDAY: &str = "08Oct26 ";
@@ -22,7 +27,9 @@ const MX: &str = "        ";
 fn main() {
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).expect("reading standard input");
-    let io = fio::Io::new(input, "output");
+    // A tape is read from its file the first time a unit opens it.
+    let tapes = tape::TapeStore::with_source(Box::new(|name| std::fs::read(name).ok()));
+    let io = fio::Io::new(input, tapes);
     let mut ctx = endf::Ctx::new(io);
     ctx.npage = (ctx.npage / 102) * 102;
 
@@ -54,6 +61,39 @@ fn main() {
     ctx.io.so(&hdr);
     ctx.io.se(&format!("\n njoy {} {}{}{} {}\n {}", VERS, VDAY, " ".repeat(38), date, time, star77));
 
+    match catch_unwind(AssertUnwindSafe(|| run_deck(&mut ctx))) {
+        Ok(()) => {
+            let secs = ctx.timer();
+            ctx.io.se(&format!("{}{}s\n {}", " ".repeat(69), ffmt::f(secs, 8, 1), star77));
+            finish(&mut ctx);
+        }
+        Err(p) => match p.downcast::<fio::Exit>() {
+            // `error` (stop 77) or a run-time error of the Fortran library
+            Ok(e) => {
+                finish(&mut ctx);
+                eprintln!("{}", e.message);
+                std::process::exit(e.code);
+            }
+            // a panic (a bug): the files of the units that were closed are
+            // written, as they were written at the close
+            Err(p) => {
+                ctx.io.tapes.write_changes_to(Path::new("."));
+                resume_unwind(p);
+            }
+        },
+    }
+}
+
+/// The end of the program: write the listing, and the tapes that the run
+/// wrote or deleted (with the units that are still open).
+fn finish(ctx: &mut endf::Ctx) {
+    ctx.io.flush_all();
+    let _ = std::fs::write("output", &ctx.io.out);
+    ctx.io.tapes.write_changes_to(Path::new("."));
+}
+
+/// Run the modules of the deck up to `stop`.
+fn run_deck(ctx: &mut endf::Ctx) {
     let mut rc = reconr::Reconr::new();
     let mut br = broadr::Broadr::new();
     let mut ht = heatr::Heatr::new();
@@ -81,49 +121,49 @@ fn main() {
         }
         match m {
             "reconr" => {
-                rc.reconr(&mut ctx);
+                rc.reconr(ctx);
             }
             "broadr" => {
-                br.broadr(&mut ctx);
+                br.broadr(ctx);
             }
             "heatr" => {
-                ht.heatr(&mut ctx);
+                ht.heatr(ctx);
             }
             "moder" => {
-                md.moder(&mut ctx);
+                md.moder(ctx);
             }
             "thermr" => {
-                tm.thermr(&mut ctx);
+                tm.thermr(ctx);
             }
             "unresr" => {
-                ur.unresr(&mut ctx);
+                ur.unresr(ctx);
             }
             "gaspr" => {
-                gaspr::gaspr(&mut ctx);
+                gaspr::gaspr(ctx);
             }
             "purr" => {
-                pu.purr(&mut ctx);
+                pu.purr(ctx);
             }
             "leapr" => {
-                lp.leapr(&mut ctx);
+                lp.leapr(ctx);
             }
             "mixr" => {
-                mx.mixr(&mut ctx);
+                mx.mixr(ctx);
             }
             "resxsr" => {
-                rx.resxsr(&mut ctx);
+                rx.resxsr(ctx);
             }
             "dtfr" => {
-                dt.dtfr(&mut ctx);
+                dt.dtfr(ctx);
             }
             "groupr" => {
-                gr.groupr(&mut ctx);
+                gr.groupr(ctx);
             }
             "powr" => {
-                pw.powr(&mut ctx);
+                pw.powr(ctx);
             }
             "gaminr" => {
-                gm.gaminr(&mut ctx);
+                gm.gaminr(ctx);
             }
             "--" => {}
             _ => {
@@ -132,7 +172,4 @@ fn main() {
             }
         }
     }
-    let secs = ctx.timer();
-    ctx.io.se(&format!("{}{}s\n {}", " ".repeat(69), ffmt::f(secs, 8, 1), star77));
-    ctx.io.flush_all();
 }

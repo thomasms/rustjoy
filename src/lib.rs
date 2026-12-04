@@ -24,4 +24,5 @@ pub mod unresr;
 pub mod reconr;
 pub mod resxsr;
 pub mod samm;
+pub mod tape;
 pub mod util;

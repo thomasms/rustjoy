@@ -2,18 +2,19 @@
 //!
 //! Every unit is held in memory as a list of records plus a position, so the
 //! Fortran semantics (rewind, backspace, "a write truncates the file after the
-//! current record") are exact. Disk-backed units (`tapeNN`) are loaded when
-//! opened and written back when closed or when the program ends. Unformatted
-//! files use gfortran's on-disk layout: a 4-byte little-endian length marker
-//! before and after each record.
+//! current record") are exact. Named units (`tapeNN`) get their records from
+//! the tape store (`crate::tape::TapeStore`) when they are opened and give
+//! them back when they are closed or when the run ends. This module reads
+//! and writes no files.
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::fs;
 use std::io::Write;
+use std::sync::Arc;
 
 use crate::ffmt;
+use crate::tape::{Mode, Records, TapeStore};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -24,60 +25,20 @@ pub enum Status {
 
 pub struct Unit {
     pub formatted: bool,
-    pub recs: Vec<Vec<u8>>,
+    pub recs: Records,
     pub pos: usize,
     pub path: Option<String>,
     pub dirty: bool,
 }
 
 impl Unit {
-    fn load(path: &str, formatted: bool) -> std::io::Result<Vec<Vec<u8>>> {
-        let bytes = fs::read(path)?;
-        let mut recs = Vec::new();
-        if formatted {
-            let mut start = 0;
-            for (i, b) in bytes.iter().enumerate() {
-                if *b == b'\n' {
-                    // libgfortran treats CR-LF as a record terminator
-                    let end = if i > start && bytes[i - 1] == b'\r' { i - 1 } else { i };
-                    recs.push(bytes[start..end].to_vec());
-                    start = i + 1;
-                }
-            }
-            if start < bytes.len() {
-                recs.push(bytes[start..].to_vec());
-            }
-        } else {
-            let mut off = 0;
-            while off + 4 <= bytes.len() {
-                let n = i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
-                let n = n.unsigned_abs() as usize;
-                let rec = bytes[off + 4..off + 4 + n].to_vec();
-                recs.push(rec);
-                off += 8 + n;
-            }
-        }
-        Ok(recs)
+    fn mode(&self) -> Mode {
+        Mode::from_formatted(self.formatted)
     }
 
-    fn save(&self) {
-        if let Some(p) = &self.path {
-            let mut out = Vec::new();
-            for r in &self.recs {
-                if self.formatted {
-                    out.extend_from_slice(r);
-                    out.push(b'\n');
-                } else {
-                    let n = (r.len() as i32).to_le_bytes();
-                    out.extend_from_slice(&n);
-                    out.extend_from_slice(r);
-                    out.extend_from_slice(&n);
-                }
-            }
-            if let Err(e) = fs::write(p, out) {
-                eprintln!("cannot write {}: {}", p, e);
-            }
-        }
+    /// The records, to be changed (copied first if they are shared).
+    fn recs_mut(&mut self) -> &mut Vec<Vec<u8>> {
+        Arc::make_mut(&mut self.recs)
     }
 }
 
@@ -149,29 +110,28 @@ impl<'a> RecR<'a> {
     }
 }
 
+/// How a run stops before its end: the payload of the unwind that
+/// [`fatal_runtime`] and `Ctx::error` start. The program that runs the deck
+/// catches it, saves the units and the listing, writes `message` to standard
+/// error and exits with `code`.
+#[derive(Debug, Clone)]
+pub struct Exit {
+    pub code: i32,
+    pub message: String,
+}
+
 /// A run-time error of the Fortran library: gfortran prints a message and
 /// exits with status 2.
 pub fn fatal_runtime(msg: &str) -> ! {
-    crate::fio::flush_all_global();
-    eprintln!("{}", msg);
-    std::process::exit(2);
-}
-
-// The I/O system is a process-wide singleton, like the Fortran runtime.
-static mut IO_PTR: *mut Io = std::ptr::null_mut();
-
-pub fn flush_all_global() {
-    unsafe {
-        if !IO_PTR.is_null() {
-            (*IO_PTR).flush_all();
-        }
-    }
+    std::panic::resume_unwind(Box::new(Exit { code: 2, message: msg.to_string() }))
 }
 
 pub struct Io {
     pub units: HashMap<i32, Unit>,
+    /// the tapes that units open and close
+    pub tapes: TapeStore,
+    /// the listing (nsyso)
     pub out: Vec<u8>,
-    pub out_path: String,
     pub input: ListInput,
     /// worker mode (see `detached`): nothing is written anywhere
     pub quiet: bool,
@@ -183,31 +143,27 @@ pub struct Io {
 pub struct WorkerAbort;
 
 impl Io {
-    pub fn new(input_text: Vec<u8>, out_path: &str) -> Box<Io> {
-        let mut io = Box::new(Io {
+    pub fn new(input_text: Vec<u8>, tapes: TapeStore) -> Box<Io> {
+        Box::new(Io {
             units: HashMap::new(),
+            tapes,
             out: Vec::new(),
-            out_path: out_path.to_string(),
             input: ListInput::new(input_text),
             quiet: false,
             touched: false,
-        });
-        unsafe {
-            IO_PTR = &mut *io as *mut Io;
-        }
-        io
+        })
     }
 
     /// An `Io` for a worker thread that computes values ahead of the main
-    /// program: it has no units, writes nothing (listing, terminal, files)
-    /// and does not register itself for the global flush. Any attempt to
+    /// program: it has no units and no tapes, and writes nothing (listing,
+    /// terminal, tapes). Any attempt to
     /// write sets `touched`, so the worker knows its result had a side
     /// effect and must not be used in place of the real call.
     pub fn detached() -> Box<Io> {
         Box::new(Io {
             units: HashMap::new(),
+            tapes: TapeStore::new(),
             out: Vec::new(),
-            out_path: String::new(),
             input: ListInput::new(Vec::new()),
             quiet: true,
             touched: false,
@@ -237,14 +193,18 @@ impl Io {
         let _ = h.write_all(b"\n");
     }
 
+    /// Give the records of every changed unit to the tape store (as the end
+    /// of the program writes the files of the units that are still open).
+    /// The units stay open.
     pub fn flush_all(&mut self) {
         if self.quiet {
             return;
         }
-        let _ = fs::write(&self.out_path, &self.out);
         for (_, u) in self.units.iter_mut() {
             if u.dirty {
-                u.save();
+                if let Some(p) = &u.path {
+                    self.tapes.write(p, Mode::from_formatted(u.formatted), Arc::clone(&u.recs));
+                }
                 u.dirty = false;
             }
         }
@@ -260,14 +220,14 @@ impl Io {
             }
             self.close(nun, false);
         }
-        let mut recs = Vec::new();
+        let mut recs = Records::default();
         let mut dirty = false;
         match status {
             Status::Old => {
                 let p = path.unwrap();
-                match Unit::load(p, formatted) {
-                    Ok(r) => recs = r,
-                    Err(_) => fatal_runtime(&format!(
+                match self.tapes.read(p, Mode::from_formatted(formatted)) {
+                    Some(r) => recs = r,
+                    None => fatal_runtime(&format!(
                         "Fortran runtime error: Cannot open file '{}': No such file or directory",
                         p
                     )),
@@ -286,7 +246,7 @@ impl Io {
         if !self.units.contains_key(&nun) {
             // implicit open, as gfortran does with fort.N
             let path = format!("fort.{}", nun);
-            let recs = Unit::load(&path, formatted).unwrap_or_default();
+            let recs = self.tapes.read(&path, Mode::from_formatted(formatted)).unwrap_or_default();
             self.units.insert(nun, Unit { formatted, recs, pos: 0, path: Some(path), dirty: false });
         }
         let u = self.units.get_mut(&nun).unwrap();
@@ -318,7 +278,9 @@ impl Io {
     pub fn close(&mut self, nun: i32, _delete: bool) {
         if let Some(u) = self.units.remove(&nun) {
             if u.dirty {
-                u.save();
+                if let Some(p) = &u.path {
+                    self.tapes.write(p, u.mode(), u.recs);
+                }
             }
         }
     }
@@ -342,16 +304,20 @@ impl Io {
     /// `write_line` of an ASCII byte string.
     pub fn write_line_bytes(&mut self, nun: i32, s: &[u8]) {
         let u = self.unit(nun, true);
-        u.recs.truncate(u.pos);
-        u.recs.push(s.to_vec());
+        let pos = u.pos;
+        let recs = u.recs_mut();
+        recs.truncate(pos);
+        recs.push(s.to_vec());
         u.pos += 1;
         u.dirty = true;
     }
 
     pub fn write_line(&mut self, nun: i32, s: &str) {
         let u = self.unit(nun, true);
-        u.recs.truncate(u.pos);
-        u.recs.push(s.as_bytes().to_vec());
+        let pos = u.pos;
+        let recs = u.recs_mut();
+        recs.truncate(pos);
+        recs.push(s.as_bytes().to_vec());
         u.pos += 1;
         u.dirty = true;
     }
@@ -395,8 +361,10 @@ impl Io {
 
     pub fn write_rec(&mut self, nun: i32, rec: RecW) {
         let u = self.unit(nun, false);
-        u.recs.truncate(u.pos);
-        u.recs.push(rec.b);
+        let pos = u.pos;
+        let recs = u.recs_mut();
+        recs.truncate(pos);
+        recs.push(rec.b);
         u.pos += 1;
         u.dirty = true;
     }

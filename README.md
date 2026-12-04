@@ -521,6 +521,7 @@ versions), which is why synthetic data was needed to test them at all.
 | PREPRO `endfio.f` | `src/prepro/endfio.rs` | ENDF I/O used by RECENT and SIGMA1 |
 | — | `src/prefetch.rs` | worker threads for the parallel prefetch (no Fortran equivalent) |
 | gfortran runtime | `src/fio.rs`, `src/ffmt.rs`, `src/fmath.rs` | sequential units, formatted I/O, `__powidf2`, libm calls |
+| — | `src/tape.rs` | tapes in memory (`Tape`, `TapeStore`); `main.rs` reads and writes the `tapeNN` files |
 
 Not ported (unreachable from RECONR):
 

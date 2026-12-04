@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: step 1 done.
+Status: steps 1 and 2 done.
 
 ## Goal
 
@@ -34,22 +34,23 @@ Rules:
 
 * Only the NJOY modules are in this plan. The PREPRO ports (`src/prepro`)
   are not.
-* Global state in `src/` (not `src/prepro`): `IO_PTR` in `fio.rs` (a
-  process-wide pointer to the I/O system), heatr `BACHA_S` (a cache for
+* Global state in `src/` (not `src/prepro`): heatr `BACHA_S` (a cache for
   each thread), the `NJOY_THREADS` value (`util.rs`), the `fmath.rs`
   function pointer and the `OnceLock` constant tables (`util.rs`,
   `mathm.rs`).
 * Module structs (`Reconr`, `Heatr`, ...) are made once in `main.rs` and live
   for the whole deck. This is the Fortran SAVE behaviour.
-* Process exits: `Ctx::error` (`util.rs`, about 377 calls), `fatal_runtime`
-  (`fio.rs`) and one in `groupr/weight.rs`.
+* Errors: `Ctx::error` (`util.rs`, about 377 calls) and `fatal_runtime`
+  (`fio.rs`, also used by `groupr/weight.rs`). Since step 2 both unwind
+  with a `fio::Exit` value; only `main.rs` exits the process.
 * Already checked: every example deck and the nis deck (Fe-56, Am-241,
   Li-7, Ta-181, O-16) give the same tapes when each module runs in its own
   new process. Step 1 checked the full corpus: some decks differ, because
   NJOY2016 itself carries state from one module call to the next (see
   "Notes").
-* `fio.rs` already holds every unit in memory as records. Files are read
-  when a unit is opened and written when it is closed.
+* `fio.rs` holds every unit in memory as records. Since step 2 the units
+  get their records from a `TapeStore` (`tape.rs`) and give them back to
+  it; only `main.rs` reads and writes files.
 
 ## How to run the steps (Pro subscription)
 
@@ -84,7 +85,7 @@ with all tests passing and a local commit.
 * Done when: a list of decks that differ (expected: none). If some differ,
   write down which module and which state, and stop for a decision.
 
-### [ ] 2. `Tape` type and file-free I/O (medium; exact work)
+### [x] 2. `Tape` type and file-free I/O (medium; exact work)
 
 * `src/tape.rs`: `Tape { mode: Text | Binary, records }`, with
   `from_file`, `from_bytes`, `to_bytes`, `to_file`. The bytes on disk are
@@ -200,3 +201,35 @@ same inputs give the same bytes. The `rustjoy` command keeps one
 
 The nis deck has one call of each module except heatr (two calls on
 different tapes). Its split run gave the same tapes, so it is not affected.
+
+### Step 2 (done)
+
+* `src/tape.rs`: `Tape { mode, records }` and `TapeStore`. The records are
+  an `Arc<Vec<Vec<u8>>>`; a unit copies them only when it changes them, so
+  an input tape is never changed.
+* The store is keyed by **file name** (`tape20`, `fort.7`), not by unit
+  number, as files on disk are (`fort.N` is the name of an implicit file).
+  It holds, for each name: a tape (and whether this run wrote it), or
+  "deleted". `openz` with a new file deletes the name; `close` writes it.
+* Reading back is exactly as from a file: when the mode is different, or a
+  text record holds a newline or ends in CR, the store makes the file bytes
+  and reads them again. Otherwise it shares the records.
+* `TapeStore::with_source(f)`: `f(name)` gives the bytes of a name that the
+  store does not hold. `main.rs` uses it to read `tapeNN` files on first
+  use. An API call (step 3) gives the input tapes with `insert` and no
+  source.
+* `Io::new(input_text, tapes)`; `io.tapes` is public. `flush_all` writes the
+  open units into the store, not to files. `IO_PTR` and
+  `flush_all_global` are removed.
+* `Ctx::error` and `fatal_runtime` now unwind with
+  `fio::Exit { code, message }` (77 and 2). `main.rs` runs the deck inside
+  `catch_unwind`; on `Exit` it writes the listing and the changed tapes,
+  prints the message and exits with the code. A worker thread still uses
+  `WorkerAbort`. So step 4 only has to turn `Exit` into `NjoyError`.
+* `main.rs`: `write_changes_to(".")` deletes a file before it writes it
+  again when the run deleted it first, so a tape that is a symbolic link
+  is replaced, not written through (as before).
+* Checked: `cargo test --release` passes, and the old and new binaries give
+  the same tapes, listing, stdout, stderr and exit code on all 27 corpora
+  (1594 of 1595 cases; moder `10_2_a` cannot run, because its setup deck
+  fails in the Fortran NJOY).
