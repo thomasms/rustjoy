@@ -53,16 +53,18 @@ Rules:
 
 ## How to run the steps (Pro subscription)
 
-Each step is one session. It is small enough to finish within one usage
-period, and it ends with all tests passing and a local commit.
+Each step is small enough to finish within one usage period, and it ends
+with all tests passing and a local commit.
 
-* Start each step in a **new session**. A long session costs more, because
-  each tool call reads the whole conversation again.
-* Start the session with: "Do step N of docs/API_PLAN.md". The session
-  reads this file and the files that the step names, and no more.
-* At the end of the step, the session ticks the step below, writes the notes
-  that the next step needs under "Notes", and commits. It pushes only when
-  you say "push to main".
+* All steps go on one branch, `api-plan-step1`, and one pull request
+  (thomasms/rustjoy#4). Commits are pushed to that branch only when you
+  say so. `main` is pushed only when you say "push to main".
+* Between steps, run `/compact` (or start a new session). A long
+  conversation costs more, because each tool call reads it again. After
+  `/compact`, say: "Do step N of docs/API_PLAN.md". The work reads this
+  file and the files that the step names, and no more.
+* At the end of the step, tick the step below, write the notes that the
+  next step needs under "Notes", and commit.
 * Long runs (the corpus) go in the background, and only their summary is
   read. This saves tokens.
 * Effort: **high** for the steps marked "exact work" (a mistake changes
