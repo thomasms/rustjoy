@@ -522,6 +522,7 @@ versions), which is why synthetic data was needed to test them at all.
 | — | `src/prefetch.rs` | worker threads for the parallel prefetch (no Fortran equivalent) |
 | gfortran runtime | `src/fio.rs`, `src/ffmt.rs`, `src/fmath.rs` | sequential units, formatted I/O, `__powidf2`, libm calls |
 | — | `src/tape.rs` | tapes in memory (`Tape`, `TapeStore`); `main.rs` reads and writes the `tapeNN` files |
+| — | `src/api.rs`, `python/` | typed module functions (`reconr`, `broadr`, ...) in Rust and Python |
 | — | `src/deck.rs` | library API: `run_module` (one module on tapes in memory, new state for each call) and `DeckState` (the state of a deck, used by `main.rs`) |
 
 Not ported (unreachable from RECONR):
@@ -597,6 +598,35 @@ CPUs; 1 turns them off). The output is the same for any value.
 [`examples/`](examples) has 11 input decks with their ENDF files, which
 use all 14 ported modules, and tells how to run them.
 
+## Python
+
+`python/` is a Python package (PyO3 and maturin) with the typed module
+functions of `src/api.rs`: tapes in, tapes out, no files. A module runs
+without the GIL, so Python threads can run modules at the same time. The
+output is byte for byte the same as the `rustjoy` command.
+
+```bash
+cd python
+pip install maturin
+maturin develop --release   # in a virtualenv
+```
+
+```python
+import rustjoy
+endf  = rustjoy.to_binary(rustjoy.Tape.from_file("n-050_Sn_119-ENDF8.0.endf"))
+pendf = rustjoy.reconr(endf, mat=5046, err=0.001)
+pendf = rustjoy.broadr(endf, pendf, mat=5046, temperatures=[293.6], errthn=0.001)
+pendf, plot = rustjoy.heatr(endf, pendf, mat=5046, partial_kermas=[302, 402], plot=True)
+rustjoy.to_text(pendf).to_file("tape35")
+print(pendf.listing)
+```
+
+Functions: `to_binary`, `to_text`, `select_materials`, `reconr`,
+`broadr`, `unresr`, `heatr` and `gaspr` (see `python/rustjoy.pyi`). An
+error in a module raises `rustjoy.NjoyError` (with `module`, `message`,
+`exit_code`, `listing`, `terminal` and `tapes`). Tests:
+`python -m pytest python/tests`.
+
 ## Tests
 
 `tests/examples.rs` runs each deck in `examples/` with rustjoy and
@@ -651,6 +681,9 @@ PREPRO=/path/to/prepro/bin cargo test --release --test prepro
   so it runs once a week, or by hand from the Actions tab (you can give a
   list of modules). The script also runs locally:
   `tools/ci_module.sh thermr /path/to/njoy2016 /new/work/dir`.
+* `.github/workflows/python.yml` builds the Python wheels for Linux
+  x86-64 and macOS arm64, runs the Python tests with each wheel and keeps
+  the wheels as workflow artifacts.
 
 The debug build (`cargo test`) gives the same results, but it is about
 six times slower. After a test passes, its work directory in `target/tmp` is

@@ -1,0 +1,432 @@
+//! Python bindings of the rustjoy library API (`rustjoy::api`).
+//!
+//! * `Tape`: one NJOY tape in memory (text or binary).
+//! * One function for each typed function of `rustjoy::api`, with keyword
+//!   arguments. Each returns new tapes and never changes its input tapes.
+//! * `NjoyError`: the error of a module (`rustjoy::deck::NjoyError`).
+//!
+//! A module runs without the GIL, so Python threads can run modules at the
+//! same time.
+
+use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+
+use njoy::api::{self, BroadrOpts, DataKind, HeatrOpts, ReconrOpts, SelectOpts, TapeOutput, UnresrOpts};
+use njoy::deck::{self, Options};
+use njoy::tape::{self, Mode};
+
+pyo3::create_exception!(
+    rustjoy,
+    NjoyError,
+    PyException,
+    "An error that stopped an NJOY module. Attributes: module, message, \
+     exit_code (77: NJOY error, 2: Fortran run-time error), listing, terminal \
+     and tapes (the tapes that the module wrote before the error, by file name)."
+);
+
+// ---------------------------------------------------------------------------
+// Tape
+
+/// One NJOY tape in memory: its mode ("text" or "binary") and its records.
+///
+/// The bytes of a tape are the bytes of the file that NJOY2016 (gfortran)
+/// writes. A tape made by a module also holds the listing and the terminal
+/// output of that module run.
+#[pyclass(module = "rustjoy", frozen)]
+#[derive(Clone)]
+struct Tape {
+    tape: tape::Tape,
+    listing: Option<String>,
+    terminal: Option<String>,
+}
+
+fn parse_mode(mode: &str) -> PyResult<Mode> {
+    match mode {
+        "text" => Ok(Mode::Text),
+        "binary" => Ok(Mode::Binary),
+        _ => Err(PyValueError::new_err(format!("mode must be \"text\" or \"binary\", not {:?}", mode))),
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Text => "text",
+        Mode::Binary => "binary",
+    }
+}
+
+/// The mode of a file's bytes: binary if the bytes start with a record
+/// between two equal 4-byte length markers, else text.
+fn guess_mode(b: &[u8]) -> Mode {
+    if b.len() >= 8 {
+        let n = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        if n > 0 && (n as usize) + 8 <= b.len() && b[4 + n as usize..8 + n as usize] == b[..4] {
+            return Mode::Binary;
+        }
+    }
+    Mode::Text
+}
+
+impl Tape {
+    fn new(tape: tape::Tape) -> Tape {
+        Tape { tape, listing: None, terminal: None }
+    }
+
+    fn from_run(tape: tape::Tape, listing: &[u8], terminal: &[u8]) -> Tape {
+        Tape {
+            tape,
+            listing: Some(String::from_utf8_lossy(listing).into_owned()),
+            terminal: Some(String::from_utf8_lossy(terminal).into_owned()),
+        }
+    }
+
+    fn from_output(o: TapeOutput) -> Tape {
+        Tape::from_run(o.tape, &o.listing, &o.terminal)
+    }
+
+    fn read(bytes: &[u8], mode: Option<&str>) -> PyResult<Tape> {
+        let mode = match mode {
+            Some(m) => parse_mode(m)?,
+            None => guess_mode(bytes),
+        };
+        Ok(Tape::new(tape::Tape::from_bytes(mode, bytes)))
+    }
+}
+
+#[pymethods]
+impl Tape {
+    /// Read a tape file. `mode` is "text" or "binary"; if it is not given,
+    /// it comes from the bytes of the file.
+    #[staticmethod]
+    #[pyo3(signature = (path, mode=None))]
+    fn from_file(path: std::path::PathBuf, mode: Option<&str>) -> PyResult<Tape> {
+        let bytes = std::fs::read(&path)?;
+        Tape::read(&bytes, mode)
+    }
+
+    /// A tape from the bytes of a tape file. `mode` is "text" or "binary";
+    /// if it is not given, it comes from the bytes.
+    #[staticmethod]
+    #[pyo3(signature = (data, mode=None))]
+    fn from_bytes(data: &[u8], mode: Option<&str>) -> PyResult<Tape> {
+        Tape::read(data, mode)
+    }
+
+    /// The bytes of the tape file.
+    fn to_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.tape.to_bytes())
+    }
+
+    /// Write the tape file.
+    fn to_file(&self, path: std::path::PathBuf) -> PyResult<()> {
+        Ok(self.tape.to_file(path)?)
+    }
+
+    /// "text" or "binary".
+    #[getter]
+    fn mode(&self) -> &'static str {
+        mode_name(self.tape.mode)
+    }
+
+    /// The listing of the module run that made this tape (None for a tape
+    /// that was read).
+    #[getter]
+    fn listing(&self) -> Option<&str> {
+        self.listing.as_deref()
+    }
+
+    /// The terminal output of the module run that made this tape (None for
+    /// a tape that was read).
+    #[getter]
+    fn terminal(&self) -> Option<&str> {
+        self.terminal.as_deref()
+    }
+
+    /// The MAT numbers on the tape, in the order of the tape.
+    fn materials(&self) -> Vec<i32> {
+        let mut mats: Vec<i32> = Vec::new();
+        // the first record is the tape label
+        for r in self.tape.records.iter().skip(1) {
+            let mat = match self.tape.mode {
+                // columns 67 to 70
+                Mode::Text => r.get(66..70).and_then(|f| std::str::from_utf8(f).ok()?.trim().parse().ok()),
+                // the first word of a binary record
+                Mode::Binary => r.get(0..4).map(|f| i32::from_le_bytes([f[0], f[1], f[2], f[3]])),
+            };
+            if let Some(m) = mat {
+                if m > 0 && !mats.contains(&m) {
+                    mats.push(m);
+                }
+            }
+        }
+        mats
+    }
+
+    /// The number of records.
+    fn __len__(&self) -> usize {
+        self.tape.records.len()
+    }
+
+    /// Two tapes are equal if they have the same mode and records.
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        match other.cast::<Tape>() {
+            Ok(o) => self.tape == o.get().tape,
+            Err(_) => false,
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!("<rustjoy.Tape {} records={}>", mode_name(self.tape.mode), self.tape.records.len())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Running
+
+fn options(threads: Option<usize>) -> PyResult<Options> {
+    match threads {
+        None => Ok(Options::default()),
+        Some(0) => Err(PyValueError::new_err("threads must be 1 or more")),
+        Some(n) => Ok(Options { threads: n }),
+    }
+}
+
+/// A Python `NjoyError` with the fields of `e`.
+fn njoy_error(py: Python<'_>, e: deck::NjoyError) -> PyErr {
+    let err = NjoyError::new_err(e.to_string());
+    let set = || -> PyResult<()> {
+        let v = err.value(py);
+        v.setattr("module", &e.module)?;
+        v.setattr("message", &e.message)?;
+        v.setattr("exit_code", e.exit_code)?;
+        v.setattr("listing", String::from_utf8_lossy(&e.listing))?;
+        v.setattr("terminal", String::from_utf8_lossy(&e.terminal))?;
+        let tapes = PyDict::new(py);
+        for (name, t) in e.tapes {
+            tapes.set_item(name, Tape::new(t))?;
+        }
+        v.setattr("tapes", tapes)
+    };
+    match set() {
+        Ok(()) => err,
+        Err(e) => e,
+    }
+}
+
+/// Run `f` without the GIL; a module error becomes `NjoyError`.
+fn run<T: Send>(
+    py: Python<'_>,
+    f: impl FnOnce() -> Result<T, deck::NjoyError> + Send,
+) -> PyResult<T> {
+    py.detach(f).map_err(|e| njoy_error(py, e))
+}
+
+/// The tape out of a Python argument.
+fn get(t: &Bound<'_, Tape>) -> tape::Tape {
+    t.get().tape.clone()
+}
+
+// ---------------------------------------------------------------------------
+// moder
+
+/// The tape as a binary tape (moder 20 -21).
+#[pyfunction]
+#[pyo3(signature = (tape, *, threads=None))]
+fn to_binary(py: Python<'_>, tape: &Bound<'_, Tape>, threads: Option<usize>) -> PyResult<Tape> {
+    let (t, o) = (get(tape), options(threads)?);
+    run(py, || api::to_binary(&t, &o)).map(Tape::from_output)
+}
+
+/// The tape as a text (ENDF format) tape (moder 20 21).
+#[pyfunction]
+#[pyo3(signature = (tape, *, threads=None))]
+fn to_text(py: Python<'_>, tape: &Bound<'_, Tape>, threads: Option<usize>) -> PyResult<Tape> {
+    let (t, o) = (get(tape), options(threads)?);
+    run(py, || api::to_text(&t, &o)).map(Tape::from_output)
+}
+
+/// Copy materials from one or more tapes to a new tape (moder with nin 1,
+/// 2 or 3). `materials` is a list of (index in `tapes`, MAT); for ENDF data
+/// the MAT numbers must increase. `kind` is "endf", "gendf" or
+/// "covariance".
+#[pyfunction]
+#[pyo3(signature = (tapes, materials, *, kind="endf", label="", output="binary", threads=None))]
+fn select_materials(
+    py: Python<'_>,
+    tapes: Vec<Bound<'_, Tape>>,
+    materials: Vec<(usize, i32)>,
+    kind: &str,
+    label: &str,
+    output: &str,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let kind = match kind {
+        "endf" => DataKind::Endf,
+        "gendf" => DataKind::Gendf,
+        "covariance" => DataKind::Covariance,
+        _ => return Err(PyValueError::new_err(format!("kind must be \"endf\", \"gendf\" or \"covariance\", not {:?}", kind))),
+    };
+    if tapes.len() > 70 {
+        return Err(PyValueError::new_err("select_materials: more than 70 tapes"));
+    }
+    if let Some(&(i, _)) = materials.iter().find(|&&(i, _)| i >= tapes.len()) {
+        return Err(PyValueError::new_err(format!("select_materials: no tape {}", i)));
+    }
+    let ts: Vec<tape::Tape> = tapes.iter().map(get).collect();
+    let sel = SelectOpts { kind, label: label.to_string(), materials, output: parse_mode(output)? };
+    let o = options(threads)?;
+    run(py, || {
+        let refs: Vec<&tape::Tape> = ts.iter().collect();
+        api::select_materials(&refs, &sel, &o)
+    })
+    .map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
+// reconr, broadr, unresr
+
+/// Reconstruct pointwise cross sections from the ENDF tape. Returns the
+/// PENDF tape. An option that is None takes the NJOY default.
+#[pyfunction]
+#[pyo3(signature = (endf, *, mat, err, label="", tempr=None, errmax=None, errint=None,
+                    cards=Vec::new(), grid=Vec::new(), output="binary", threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn reconr(
+    py: Python<'_>,
+    endf: &Bound<'_, Tape>,
+    mat: i32,
+    err: f64,
+    label: &str,
+    tempr: Option<f64>,
+    errmax: Option<f64>,
+    errint: Option<f64>,
+    cards: Vec<String>,
+    grid: Vec<f64>,
+    output: &str,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let r = ReconrOpts {
+        mat,
+        err,
+        label: label.to_string(),
+        tempr,
+        errmax,
+        errint,
+        cards,
+        grid,
+        output: parse_mode(output)?,
+    };
+    let (e, o) = (get(endf), options(threads)?);
+    run(py, || api::reconr(&e, &r, &o)).map(Tape::from_output)
+}
+
+/// Doppler-broaden and thin the PENDF tape. The output PENDF tape has the
+/// mode of the input PENDF tape.
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, mat, temperatures, errthn, restart=false, bootstrap=false,
+                    temp1=None, thnmax=None, errmax=None, errint=None, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn broadr(
+    py: Python<'_>,
+    endf: &Bound<'_, Tape>,
+    pendf: &Bound<'_, Tape>,
+    mat: i32,
+    temperatures: Vec<f64>,
+    errthn: f64,
+    restart: bool,
+    bootstrap: bool,
+    temp1: Option<f64>,
+    thnmax: Option<f64>,
+    errmax: Option<f64>,
+    errint: Option<f64>,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let b = BroadrOpts { mat, temperatures, errthn, restart, bootstrap, temp1, thnmax, errmax, errint };
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    run(py, || api::broadr(&e, &p, &b, &o)).map(Tape::from_output)
+}
+
+/// Unresolved-resonance self-shielded cross sections. The output PENDF
+/// tape has the mode of the input PENDF tape.
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, mat, temperatures, sigma_zeros, print=false, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn unresr(
+    py: Python<'_>,
+    endf: &Bound<'_, Tape>,
+    pendf: &Bound<'_, Tape>,
+    mat: i32,
+    temperatures: Vec<f64>,
+    sigma_zeros: Vec<f64>,
+    print: bool,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let u = UnresrOpts { mat, temperatures, sigma_zeros, print };
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    run(py, || api::unresr(&e, &p, &u, &o)).map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
+// heatr, gaspr
+
+/// Heating (KERMA) and damage energy production. Returns the output PENDF
+/// tape (in the mode of the input PENDF tape), or, with `plot=True`, the
+/// tuple (PENDF tape, plot tape). `q_values` is a list of (MT, Q in eV).
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, mat, partial_kermas=Vec::new(), q_values=Vec::new(), ntemp=0,
+                    local=false, iprint=0, ed=None, plot=false, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn heatr<'py>(
+    py: Python<'py>,
+    endf: &Bound<'py, Tape>,
+    pendf: &Bound<'py, Tape>,
+    mat: i32,
+    partial_kermas: Vec<i32>,
+    q_values: Vec<(i32, f64)>,
+    ntemp: i32,
+    local: bool,
+    iprint: i32,
+    ed: Option<f64>,
+    plot: bool,
+    threads: Option<usize>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if q_values.iter().any(|&(_, q)| !(q < 99e6)) {
+        return Err(PyValueError::new_err("heatr: a variable Q value (Q >= 99e6) is not supported"));
+    }
+    let h = HeatrOpts { mat, partial_kermas, q_values, ntemp, local, iprint, ed, plot };
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    let r = run(py, || api::heatr(&e, &p, &h, &o))?;
+    let tape = Tape::from_run(r.tape, &r.listing, &r.terminal);
+    match r.plot {
+        Some(pl) => Ok((tape, Tape::from_run(pl, &r.listing, &r.terminal)).into_pyobject(py)?.into_any()),
+        None => Ok(Bound::new(py, tape)?.into_any()),
+    }
+}
+
+/// Gas production (MT203 to MT207). The output PENDF tape has the mode of
+/// the input PENDF tape.
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, threads=None))]
+fn gaspr(py: Python<'_>, endf: &Bound<'_, Tape>, pendf: &Bound<'_, Tape>, threads: Option<usize>) -> PyResult<Tape> {
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    run(py, || api::gaspr(&e, &p, &o)).map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
+
+#[pymodule]
+fn rustjoy(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Tape>()?;
+    m.add("NjoyError", m.py().get_type::<NjoyError>())?;
+    m.add_function(wrap_pyfunction!(to_binary, m)?)?;
+    m.add_function(wrap_pyfunction!(to_text, m)?)?;
+    m.add_function(wrap_pyfunction!(select_materials, m)?)?;
+    m.add_function(wrap_pyfunction!(reconr, m)?)?;
+    m.add_function(wrap_pyfunction!(broadr, m)?)?;
+    m.add_function(wrap_pyfunction!(unresr, m)?)?;
+    m.add_function(wrap_pyfunction!(heatr, m)?)?;
+    m.add_function(wrap_pyfunction!(gaspr, m)?)?;
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    Ok(())
+}

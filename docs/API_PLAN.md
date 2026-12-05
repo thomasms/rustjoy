@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 to 6 done.
+Status: steps 1 to 7 done.
 
 ## Goal
 
@@ -147,7 +147,7 @@ with all tests passing and a local commit.
 * A test runs the whole nis deck as function calls and compares the
   final PENDF tape with the deck run.
 
-### [ ] 7. Python bindings (medium; mechanical)
+### [x] 7. Python bindings (medium; mechanical)
 
 * `python/` with PyO3 and maturin: package `rustjoy`, class `Tape`
   (`from_file`, `from_bytes`, `to_file`, `mode`, `materials()`), the module
@@ -346,3 +346,43 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   `select_materials`, `reconr`, `broadr`, `unresr`, `heatr` and `gaspr`
   in `src/api.rs`; the error is `deck::NjoyError`. The nis test in
   `tests/api_typed.rs` shows the call order.
+
+### Step 7 (done)
+
+* `python/`: a separate crate (`rustjoy-python`, PyO3 0.30, abi3 for
+  Python 3.9 and later) with its own `Cargo.lock`; it uses the `rustjoy`
+  crate as `njoy` (the library name `rustjoy` is the Python module).
+  `pyproject.toml` (maturin), `rustjoy.pyi` (type stubs). Build:
+  `cd python && maturin develop --release` (in a virtualenv).
+* `Tape`: `from_file(path, mode=None)`, `from_bytes(data, mode=None)` (no
+  mode: binary if the bytes start with a record between two equal length
+  markers, else text), `to_bytes`, `to_file`, `mode` ("text" or
+  "binary"), `materials()` (the MAT numbers, in order: text columns 67 to
+  70, or the first word of a binary record; the tape label is skipped),
+  `len`, `==` (same mode and records). A tape that a function returns
+  also has `listing` and `terminal` (None for a tape that was read).
+* Functions: `to_binary`, `to_text`, `select_materials(tapes, materials,
+  kind=, label=, output=)`, `reconr`, `broadr`, `unresr`, `heatr`,
+  `gaspr`. The options are keyword-only, with the field names of the Rust
+  options structs; a mode is a string. Each function takes `threads=`
+  (None: the number of CPUs). `heatr(..., plot=True)` returns the tuple
+  (PENDF tape, plot tape). The checks that `src/api.rs` makes with
+  `assert` are a `ValueError` in Python (before the run).
+* `NjoyError` (an `Exception`): `module`, `message`, `exit_code`,
+  `listing`, `terminal`, `tapes` (a dict of `Tape`).
+* The module runs in `py.detach` (without the GIL). Four reconr+broadr
+  calls in four Python threads took 0.8 s; one after the other, 3.0 s.
+* `python/tests/test_rustjoy.py`: the nis deck on Sn-119 as Python calls
+  gives the SHA-256 of all 12 tapes in `python/tests/nis_sn119.sha256`
+  (from the `rustjoy` command; Linux x86-64 only); calls from 4 threads
+  give the same tapes as one call alone; `Tape`, `select_materials`,
+  `NjoyError` and the argument checks.
+* CI: `.github/workflows/python.yml` (PyO3/maturin-action): a wheel for
+  Linux x86-64 (manylinux) and macOS arm64; each wheel is installed and
+  the tests run on it; the wheels are workflow artifacts.
+* Checked: `cargo test --release` passes; pytest passes with
+  `maturin develop` and with the built wheel. The CI workflow runs for the
+  first time on the PR.
+* For step 8: add each new function to `src/api.rs`, to
+  `python/src/lib.rs` (keyword arguments, `ValueError` for the asserts),
+  to `python/rustjoy.pyi` and to the tests (Rust and Python).
