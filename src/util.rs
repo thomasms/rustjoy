@@ -299,7 +299,12 @@ impl Ctx {
         self.io.se(" ");
         // the program that runs the deck saves the units and the listing,
         // then writes the message and exits with the code
-        std::panic::resume_unwind(Box::new(crate::fio::Exit { code: 77, message: "STOP 77".to_string() }));
+        let reason = if m2.is_empty() {
+            format!("***error in {}***{}", from, m1)
+        } else {
+            format!("***error in {}***{} {}", from, m1, m2.trim_start())
+        };
+        std::panic::resume_unwind(Box::new(crate::fio::Exit { code: 77, message: "STOP 77".to_string(), reason }));
     }
 
     /// `mess`: print a message and continue.

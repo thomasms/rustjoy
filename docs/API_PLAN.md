@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 to 3 done.
+Status: steps 1 to 4 done.
 
 ## Goal
 
@@ -44,8 +44,9 @@ Rules:
   `rustjoy` command keeps one for the whole deck (the Fortran SAVE
   behaviour); `deck::run_module` makes a new one for each call.
 * Errors: `Ctx::error` (`util.rs`, about 377 calls) and `fatal_runtime`
-  (`fio.rs`, also used by `groupr/weight.rs`). Since step 2 both unwind
-  with a `fio::Exit` value; only `main.rs` exits the process.
+  (`fio.rs`, also used by `groupr/weight.rs`). Both unwind with a
+  `fio::Exit` value. Since step 4, `deck::run_module` returns
+  `Err(NjoyError)`; only `main.rs` exits the process.
 * Already checked: every example deck and the nis deck (Fe-56, Am-241,
   Li-7, Ta-181, O-16) give the same tapes when each module runs in its own
   new process. Step 1 checked the full corpus: some decks differ, because
@@ -120,7 +121,7 @@ with all tests passing and a local commit.
 * Done when: all tests pass, and `tools/split_check.py` gives the same
   results as in step 1 (only the cases listed in the notes differ).
 
-### [ ] 4. Errors become `Result` (medium; exact work)
+### [x] 4. Errors become `Result` (medium; exact work)
 
 * `Ctx::error`, `fatal_runtime` and the `groupr` exit start a typed unwind.
   `run_module` catches it and returns
@@ -270,3 +271,25 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   The step 2 and step 3 binaries give the same tapes, listing, stdout,
   stderr and exit code on all 27 corpora with `NJOY_THREADS=2` (1594 of
   1595 cases; moder `10_2_a` cannot run, see step 2).
+
+### Step 4 (done)
+
+* `deck::run_module` returns `Result<Output, NjoyError>`.
+  `NjoyError { module, message, exit_code, listing, terminal, tapes }`:
+  `message` is the error on one line (`***error in reconr***...`, or the
+  Fortran run-time message); `listing`, `terminal` and `tapes` are what
+  NJOY2016 leaves at the stop (the open units are written, as at the end of
+  the program). It has `Display` and `std::error::Error`.
+* `fio::Exit` has a new field `reason` (the one-line message).
+  `DeckState::run_module` catches an `Exit` unwind and returns
+  `Result<(), Exit>`; another panic (a bug) is not caught.
+* `main.rs`: `run_deck` stops at the first `Err`. An `Exit` outside a module
+  (the end of the input when it reads a module name) is still caught
+  around the loop. Same messages and exit codes as before.
+* `tests/api.rs`: 3 new tests: an NJOY error (status 77, the message is the
+  last line of the listing), the end of the input (status 2) and a name
+  that is not a module (77).
+* Checked: `cargo test --release --test api` passes. Still to confirm: the
+  full `cargo test --release` and the step 3 binary against the step 4
+  binary on all corpora (the decks that end in an error included).
+

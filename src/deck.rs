@@ -14,13 +14,16 @@
 //! the `rustjoy` command runs a deck with one `DeckState`, and its output
 //! stays the same as NJOY2016.
 //!
-//! Until step 4 of the plan, an error in a module (`Ctx::error`, a run-time
-//! error) unwinds out of `run_module` with a [`crate::fio::Exit`] value.
+//! An error in a module (`Ctx::error`, which stops NJOY2016 with status 77,
+//! or a run-time error of the Fortran library, status 2) gives an
+//! [`NjoyError`]. A panic (a bug in rustjoy) is not caught.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use crate::endf::Ctx;
-use crate::fio::Io;
+use crate::fio::{Exit, Io};
 use crate::tape::{Tape, TapeStore};
 use crate::{
     broadr, dtfr, ffmt, gaminr, gaspr, groupr, heatr, leapr, mixr, moder, powr, purr, reconr, resxsr, thermr,
@@ -53,11 +56,45 @@ pub struct Output {
     pub terminal: Vec<u8>,
 }
 
+/// An error that stopped a module. NJOY2016 stops the program here; the
+/// fields hold what it would have written up to the stop.
+#[derive(Clone, Debug)]
+pub struct NjoyError {
+    /// The module that was running.
+    pub module: String,
+    /// What went wrong, on one line (for example
+    /// `***error in reconr***mat not found`).
+    pub message: String,
+    /// The exit status of NJOY2016: 77 for an NJOY error, 2 for a run-time
+    /// error of the Fortran library.
+    pub exit_code: i32,
+    /// The listing up to the error.
+    pub listing: Vec<u8>,
+    /// The terminal output up to the error.
+    pub terminal: Vec<u8>,
+    /// The tapes that the module wrote before the error, as NJOY2016 leaves
+    /// them on disk.
+    pub tapes: BTreeMap<String, Tape>,
+}
+
+impl fmt::Display for NjoyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {} (exit code {})", self.module, self.message, self.exit_code)
+    }
+}
+
+impl std::error::Error for NjoyError {}
+
 /// Run the module `name` (`reconr`, `broadr`, ...) with the input `cards`
 /// (the cards that follow the module name in a deck) on the tapes `tapes`
 /// (by file name: `tape20`, ...). A tape is read in the mode of the unit
 /// that opens it, as a file would be.
-pub fn run_module(name: &str, cards: &str, tapes: impl IntoIterator<Item = (String, Tape)>, opts: &Options) -> Output {
+pub fn run_module(
+    name: &str,
+    cards: &str,
+    tapes: impl IntoIterator<Item = (String, Tape)>,
+    opts: &Options,
+) -> Result<Output, NjoyError> {
     let mut store = TapeStore::new();
     for (n, t) in tapes {
         store.insert(&n, t);
@@ -65,15 +102,36 @@ pub fn run_module(name: &str, cards: &str, tapes: impl IntoIterator<Item = (Stri
     let mut io = Io::new(cards.as_bytes().to_vec(), store);
     io.term = Some(Vec::new());
     let mut deck = DeckState::new(io, opts);
-    deck.run_module(name);
+    // a module that reads past the end of `cards` stops with an error,
+    // as NJOY2016 does at the end of its input
+    let r = deck.run_module(name);
     // the end of the program: the units that are still open are written
     deck.ctx.io.flush_all();
     let io = &mut deck.ctx.io;
-    Output {
+    let out = Output {
         tapes: io.tapes.changes().filter_map(|(n, t)| t.map(|t| (n.to_string(), t.clone()))).collect(),
         listing: std::mem::take(&mut io.out),
         terminal: io.term.take().unwrap_or_default(),
+    };
+    match r {
+        Ok(()) => Ok(out),
+        Err(e) => Err(NjoyError {
+            module: name.to_string(),
+            message: e.reason,
+            exit_code: e.code,
+            listing: out.listing,
+            terminal: out.terminal,
+            tapes: out.tapes,
+        }),
     }
+}
+
+/// Run `f`; an [`Exit`] unwind becomes `Err`. Another panic goes on.
+fn catch_exit<T>(f: impl FnOnce() -> T) -> Result<T, Exit> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|p| match p.downcast::<Exit>() {
+        Ok(e) => *e,
+        Err(p) => resume_unwind(p),
+    })
 }
 
 /// The state of an NJOY deck: the I/O and `endf` variables (`ctx`) and the
@@ -123,8 +181,12 @@ impl DeckState {
 
     /// Run the module `name`; it reads its cards from the deck input.
     /// `--` (a comment card) does nothing. Another name is an error, as in
-    /// NJOY.
-    pub fn run_module(&mut self, name: &str) {
+    /// NJOY. An error gives the [`Exit`] value: the program stops there.
+    pub fn run_module(&mut self, name: &str) -> Result<(), Exit> {
+        catch_exit(|| self.run(name))
+    }
+
+    fn run(&mut self, name: &str) {
         let c = &mut self.ctx;
         match name {
             "reconr" => self.reconr.reconr(c),

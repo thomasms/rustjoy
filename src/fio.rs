@@ -113,17 +113,22 @@ impl<'a> RecR<'a> {
 /// How a run stops before its end: the payload of the unwind that
 /// [`fatal_runtime`] and `Ctx::error` start. The program that runs the deck
 /// catches it, saves the units and the listing, writes `message` to standard
-/// error and exits with `code`.
+/// error and exits with `code`. `deck::run_module` catches it and returns
+/// a `deck::NjoyError`.
 #[derive(Debug, Clone)]
 pub struct Exit {
+    /// the exit status (77: `error`, 2: a run-time error)
     pub code: i32,
+    /// the text that the program writes to standard error at the exit
     pub message: String,
+    /// what went wrong, on one line
+    pub reason: String,
 }
 
 /// A run-time error of the Fortran library: gfortran prints a message and
 /// exits with status 2.
 pub fn fatal_runtime(msg: &str) -> ! {
-    std::panic::resume_unwind(Box::new(Exit { code: 2, message: msg.to_string() }))
+    std::panic::resume_unwind(Box::new(Exit { code: 2, message: msg.to_string(), reason: msg.trim().to_string() }))
 }
 
 pub struct Io {

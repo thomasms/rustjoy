@@ -59,19 +59,11 @@ fn main() {
     deck.ctx.io.so(&hdr);
     deck.ctx.io.se(&format!("\n njoy {} {}{}{} {}\n {}", VERS, VDAY, " ".repeat(38), date, time, star77));
 
-    match catch_unwind(AssertUnwindSafe(|| run_deck(&mut deck))) {
-        Ok(()) => {
-            let secs = deck.ctx.timer();
-            deck.ctx.io.se(&format!("{}{}s\n {}", " ".repeat(69), ffmt::f(secs, 8, 1), star77));
-            finish(&mut deck.ctx.io);
-        }
+    let r = match catch_unwind(AssertUnwindSafe(|| run_deck(&mut deck))) {
+        Ok(r) => r,
         Err(p) => match p.downcast::<fio::Exit>() {
-            // `error` (stop 77) or a run-time error of the Fortran library
-            Ok(e) => {
-                finish(&mut deck.ctx.io);
-                eprintln!("{}", e.message);
-                std::process::exit(e.code);
-            }
+            // an error outside a module (the end of the input)
+            Ok(e) => Err(*e),
             // a panic (a bug): the files of the units that were closed are
             // written, as they were written at the close
             Err(p) => {
@@ -79,6 +71,19 @@ fn main() {
                 resume_unwind(p);
             }
         },
+    };
+    match r {
+        Ok(()) => {
+            let secs = deck.ctx.timer();
+            deck.ctx.io.se(&format!("{}{}s\n {}", " ".repeat(69), ffmt::f(secs, 8, 1), star77));
+            finish(&mut deck.ctx.io);
+        }
+        // `error` (stop 77) or a run-time error of the Fortran library
+        Err(e) => {
+            finish(&mut deck.ctx.io);
+            eprintln!("{}", e.message);
+            std::process::exit(e.code);
+        }
     }
 }
 
@@ -91,8 +96,8 @@ fn finish(io: &mut fio::Io) {
 }
 
 /// Run the modules of the deck up to `stop`. The modules share one
-/// `DeckState`, as in NJOY2016.
-fn run_deck(deck: &mut DeckState) {
+/// `DeckState`, as in NJOY2016. The first error stops the deck.
+fn run_deck(deck: &mut DeckState) -> Result<(), fio::Exit> {
     loop {
         let v = deck.ctx.io.input.read(&[fio::Kind::Char(6)]);
         // a null value leaves the variable unchanged (blank on first read)
@@ -102,8 +107,8 @@ fn run_deck(deck: &mut DeckState) {
         };
         let m = module.trim_end();
         if m == "stop" {
-            break;
+            return Ok(());
         }
-        deck.run_module(m);
+        deck.run_module(m)?;
     }
 }
