@@ -289,7 +289,9 @@ different tapes). Its split run gave the same tapes, so it is not affected.
 * `tests/api.rs`: 3 new tests: an NJOY error (status 77, the message is the
   last line of the listing), the end of the input (status 2) and a name
   that is not a module (77).
-* Checked: `cargo test --release --test api` passes. Still to confirm: the
-  full `cargo test --release` and the step 3 binary against the step 4
-  binary on all corpora (the decks that end in an error included).
+* Checked: `cargo test --release` passes. The step 3 and step 4 binaries
+  give the same tapes, listing, stdout, stderr and exit code on all 27
+  corpora with `NJOY_THREADS=2` (1590 of 1591 cases; moder `10_2_a` cannot
+  run, see step 2). 76 of these cases end in an error: 64 with exit code
+  77 and 12 with exit code 2.
 
