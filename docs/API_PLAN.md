@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 to 7 done.
+Status: steps 1 to 7 and 8a done.
 
 ## Goal
 
@@ -159,8 +159,8 @@ with all tests passing and a local commit.
 
 ### [ ] 8. Typed functions for the other modules (2 sessions; mechanical)
 
-* 8a: thermr, purr, leapr, mixr, resxsr.
-* 8b: dtfr, gaminr, groupr, powr.
+* [x] 8a: thermr, purr, leapr, mixr, resxsr.
+* [ ] 8b: dtfr, gaminr, groupr, powr.
 * Each one also in Python, with a test against the command.
 
 ### [ ] 9. Use it in nis (optional; small)
@@ -386,3 +386,44 @@ different tapes). Its split run gave the same tapes, so it is not affected.
 * For step 8: add each new function to `src/api.rs`, to
   `python/src/lib.rs` (keyword arguments, `ValueError` for the asserts),
   to `python/rustjoy.pyi` and to the tests (Rust and Python).
+
+### Step 8a (done)
+
+* `src/api.rs`: `thermr(thermal: Option<&Tape>, pendf, &ThermrOpts, ..)`
+  (the thermal tape on unit 20, or unit 0 for a free gas; the PENDF tape
+  on 21; out 22), `purr(endf, pendf, &PurrOpts, ..)`, `leapr(&LeaprOpts,
+  ..)` (no input tape; out 20), `mixr(tapes, &MixrOpts, ..)` (one (MAT,
+  weight) for each tape) and `resxsr(tapes, &ResxsrOpts, ..)` (materials:
+  (name, MAT, tape index); the output is always binary, and its card has a
+  positive unit). All return `TapeOutput`. Internal: `run_units` runs on
+  given (unit, tape) pairs; `ints` writes a card of integers.
+* `ThermrOpts`, `LeaprOpts` (with `LeaprTemp` and `LeaprSecondary`),
+  `MixrOpts` and `ResxsrOpts` have no `new`: they have too many needed
+  values. They implement `Default` (`..Default::default()`); for leapr and
+  mixr the defaults are the NJOY defaults and a binary output tape.
+  thermr `iform` and `natom` are `Option`: a null value leaves the module
+  value (0), as in a deck; the NJOY manual says `natom` 1.
+* `leapr` writes the cards in the order that leapr reads them: the
+  spectrum cards only for the first temperature or a temperature >= 0, the
+  S(kappa) cards only when `nsk > 0` or `ncold > 0`, `cfrac` only when
+  `nsk > 0`, the secondary temperatures only when `b7 <= 0`. The comment
+  list ends with a `/` card (a null value ends it in leapr).
+* Python: `thermr(thermal, pendf, *, ...)` (thermal can be None), `purr`,
+  `leapr(*, ..., temperatures=[dict], secondary=dict|None)` (a dict key
+  that is not a field gives a `ValueError`), `mixr(tapes, *,
+  materials, ...)`, `resxsr(tapes, *, materials, ...)`. Stubs:
+  `LeaprTemp` and `LeaprSecondary` are `TypedDict`s.
+* Tests: `tests/api_typed.rs`: the examples zrh-thermr, sn119-purr,
+  parah-leapr (the lists are read from the deck), mixr-h2-b10 and
+  sn119-resxsr as function calls give all the NJOY2016 reference tapes of
+  each deck; leapr with a binary output gives the same tape after
+  `to_text`; a free-gas thermr call gives the same tape as its deck.
+  `python/tests/test_rustjoy.py`: the same examples (the reference checks
+  on Linux x86-64 only) and the new `ValueError` checks.
+* Checked: `cargo test --release` passes; pytest passes (13 tests) with
+  `maturin develop`.
+* For step 8b: dtfr, gaminr, groupr, powr. Their examples are
+  `examples/photon-gaminr`, `examples/fe-groupr` (and the decks in the
+  corpus for dtfr and powr). The same pattern: an options struct, cards in
+  the order that the module reads them, a reference test in Rust and in
+  Python.

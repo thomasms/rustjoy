@@ -12,7 +12,10 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use njoy::api::{self, BroadrOpts, DataKind, HeatrOpts, ReconrOpts, SelectOpts, TapeOutput, UnresrOpts};
+use njoy::api::{
+    self, BroadrOpts, DataKind, HeatrOpts, LeaprOpts, LeaprSecondary, LeaprTemp, MixrOpts, PurrOpts, ReconrOpts,
+    ResxsrOpts, SelectOpts, TapeOutput, ThermrOpts, UnresrOpts,
+};
 use njoy::deck::{self, Options};
 use njoy::tape::{self, Mode};
 
@@ -414,6 +417,273 @@ fn gaspr(py: Python<'_>, endf: &Bound<'_, Tape>, pendf: &Bound<'_, Tape>, thread
 }
 
 // ---------------------------------------------------------------------------
+// thermr, purr
+
+/// Thermal scattering cross sections and distributions. `thermal` is the
+/// thermal scattering tape (MF7, for example from `leapr`), or None (for a
+/// free gas). The output PENDF tape has the mode of the input PENDF tape.
+#[pyfunction]
+#[pyo3(signature = (thermal, pendf, *, mat, temperatures, nbin, iinc, mtref, tol, emax, mat_thermal=0,
+                    icoh=0, iform=None, natom=None, iprint=0, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn thermr(
+    py: Python<'_>,
+    thermal: Option<Bound<'_, Tape>>,
+    pendf: &Bound<'_, Tape>,
+    mat: i32,
+    temperatures: Vec<f64>,
+    nbin: i32,
+    iinc: i32,
+    mtref: i32,
+    tol: f64,
+    emax: f64,
+    mat_thermal: i32,
+    icoh: i32,
+    iform: Option<i32>,
+    natom: Option<i32>,
+    iprint: i32,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let t = ThermrOpts { mat_thermal, mat, nbin, temperatures, iinc, icoh, iform, natom, mtref, iprint, tol, emax };
+    let (th, p, o) = (thermal.as_ref().map(get), get(pendf), options(threads)?);
+    run(py, || api::thermr(th.as_ref(), &p, &t, &o)).map(Tape::from_output)
+}
+
+/// Probability tables for the unresolved range. The output PENDF tape has
+/// the mode of the input PENDF tape.
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, mat, temperatures, sigma_zeros, nbin, nladr, iprint=1, nunx=0,
+                    threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn purr(
+    py: Python<'_>,
+    endf: &Bound<'_, Tape>,
+    pendf: &Bound<'_, Tape>,
+    mat: i32,
+    temperatures: Vec<f64>,
+    sigma_zeros: Vec<f64>,
+    nbin: i32,
+    nladr: i32,
+    iprint: i32,
+    nunx: i32,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let u = PurrOpts { mat, temperatures, sigma_zeros, nbin, nladr, iprint, nunx };
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    run(py, || api::purr(&e, &p, &u, &o)).map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
+// leapr
+
+/// A leapr temperature from a dict (the keys are the `LeaprTemp` fields).
+fn leapr_temp(d: &Bound<'_, PyAny>) -> PyResult<LeaprTemp> {
+    let d = d.cast::<PyDict>().map_err(|_| PyValueError::new_err("leapr: a temperature must be a dict"))?;
+    let mut t = LeaprTemp::default();
+    let mut has_temperature = false;
+    for (k, v) in d.iter() {
+        let k: String = k.extract()?;
+        match k.as_str() {
+            "temperature" => {
+                t.temperature = v.extract()?;
+                has_temperature = true;
+            }
+            "delta" => t.delta = v.extract()?,
+            "rho" => t.rho = v.extract()?,
+            "twt" => t.twt = v.extract()?,
+            "c" => t.c = v.extract()?,
+            "tbeta" => t.tbeta = v.extract()?,
+            "oscillators" => t.oscillators = v.extract()?,
+            "dka" => t.dka = v.extract()?,
+            "ska" => t.ska = v.extract()?,
+            "cfrac" => t.cfrac = v.extract()?,
+            _ => return Err(PyValueError::new_err(format!("leapr: unknown temperature key {:?}", k))),
+        }
+    }
+    if !has_temperature {
+        return Err(PyValueError::new_err("leapr: a temperature dict needs the key \"temperature\""));
+    }
+    Ok(t)
+}
+
+fn leapr_temps(l: &Bound<'_, PyAny>) -> PyResult<Vec<LeaprTemp>> {
+    l.try_iter()?.map(|d| leapr_temp(&d?)).collect()
+}
+
+/// The leapr secondary scatterer from a dict (the keys are the
+/// `LeaprSecondary` fields).
+fn leapr_secondary(d: &Bound<'_, PyAny>) -> PyResult<LeaprSecondary> {
+    let d = d.cast::<PyDict>().map_err(|_| PyValueError::new_err("leapr: secondary must be a dict"))?;
+    let mut s = LeaprSecondary::default();
+    for (k, v) in d.iter() {
+        let k: String = k.extract()?;
+        match k.as_str() {
+            "b7" => s.b7 = v.extract()?,
+            "aws" => s.aws = v.extract()?,
+            "sps" => s.sps = v.extract()?,
+            "mss" => s.mss = v.extract()?,
+            "temperatures" => s.temperatures = leapr_temps(&v)?,
+            _ => return Err(PyValueError::new_err(format!("leapr: unknown secondary key {:?}", k))),
+        }
+    }
+    Ok(s)
+}
+
+/// Compute the thermal scattering law S(alpha,beta). Returns the ENDF File 7
+/// tape. `temperatures` is a list of dicts with the keys temperature,
+/// delta, rho, twt, c, tbeta, oscillators (a list of (energy, weight)), dka,
+/// ska and cfrac (all but temperature are 0 or empty if not given).
+/// `secondary` is None or a dict with the keys b7, aws, sps, mss and
+/// temperatures.
+#[pyfunction]
+#[pyo3(signature = (*, mat, za, awr, spr, npr, alpha, beta, temperatures, title="", iprint=1, nphon=100,
+                    isabt=0, ilog=0, smin=1.0e-75, iel=0, ncold=0, nsk=0, secondary=None, lat=0,
+                    comments=Vec::new(), output="binary", threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn leapr(
+    py: Python<'_>,
+    mat: i32,
+    za: f64,
+    awr: f64,
+    spr: f64,
+    npr: i32,
+    alpha: Vec<f64>,
+    beta: Vec<f64>,
+    temperatures: &Bound<'_, PyAny>,
+    title: &str,
+    iprint: i32,
+    nphon: i32,
+    isabt: i32,
+    ilog: i32,
+    smin: f64,
+    iel: i32,
+    ncold: i32,
+    nsk: i32,
+    secondary: Option<&Bound<'_, PyAny>>,
+    lat: i32,
+    comments: Vec<String>,
+    output: &str,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let temperatures = leapr_temps(temperatures)?;
+    let secondary = secondary.map(leapr_secondary).transpose()?;
+    if let Some(s) = &secondary {
+        if !(s.b7 > 0.0) && s.temperatures.len() != temperatures.len() {
+            return Err(PyValueError::new_err(
+                "leapr: the secondary scatterer needs the same number of temperatures",
+            ));
+        }
+    }
+    let l = LeaprOpts {
+        title: title.to_string(),
+        iprint,
+        nphon,
+        mat,
+        za,
+        isabt,
+        ilog,
+        smin,
+        awr,
+        spr,
+        npr,
+        iel,
+        ncold,
+        nsk,
+        secondary,
+        alpha,
+        beta,
+        lat,
+        temperatures,
+        comments,
+        output: parse_mode(output)?,
+    };
+    let o = options(threads)?;
+    run(py, || api::leapr(&l, &o)).map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
+// mixr, resxsr
+
+/// Mix the cross sections of materials on PENDF tapes. `materials` has one
+/// (MAT, weight) for each tape, in order; `mts` are the MT numbers to mix.
+#[pyfunction]
+#[pyo3(signature = (tapes, *, materials, mts, temperature, mat, za, awr, description="", output="binary",
+                    threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn mixr(
+    py: Python<'_>,
+    tapes: Vec<Bound<'_, Tape>>,
+    materials: Vec<(i32, f64)>,
+    mts: Vec<i32>,
+    temperature: f64,
+    mat: i32,
+    za: f64,
+    awr: f64,
+    description: &str,
+    output: &str,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    if tapes.is_empty() || tapes.len() > 10 {
+        return Err(PyValueError::new_err("mixr: 1 to 10 tapes"));
+    }
+    if materials.len() != tapes.len() {
+        return Err(PyValueError::new_err("mixr: one material for each tape"));
+    }
+    if mts.is_empty() || mts.len() > 20 {
+        return Err(PyValueError::new_err("mixr: 1 to 20 MT numbers"));
+    }
+    let m = MixrOpts {
+        mts,
+        materials,
+        temperature,
+        mat,
+        za,
+        awr,
+        description: description.to_string(),
+        output: parse_mode(output)?,
+    };
+    let ts: Vec<tape::Tape> = tapes.iter().map(get).collect();
+    let o = options(threads)?;
+    run(py, || {
+        let refs: Vec<&tape::Tape> = ts.iter().collect();
+        api::mixr(&refs, &m, &o)
+    })
+    .map(Tape::from_output)
+}
+
+/// A RESXS resonance cross section file (CCCC format, a binary tape).
+/// `materials` is a list of (name, MAT, index in `tapes`).
+#[pyfunction]
+#[pyo3(signature = (tapes, *, materials, maxt, efirst, elast, eps, user="", version=0, text=Vec::new(),
+                    threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn resxsr(
+    py: Python<'_>,
+    tapes: Vec<Bound<'_, Tape>>,
+    materials: Vec<(String, i32, usize)>,
+    maxt: i32,
+    efirst: f64,
+    elast: f64,
+    eps: f64,
+    user: &str,
+    version: i32,
+    text: Vec<String>,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    if let Some((_, _, i)) = materials.iter().find(|m| m.2 >= tapes.len()) {
+        return Err(PyValueError::new_err(format!("resxsr: no tape {}", i)));
+    }
+    let x = ResxsrOpts { materials, maxt, efirst, elast, eps, user: user.to_string(), version, text };
+    let ts: Vec<tape::Tape> = tapes.iter().map(get).collect();
+    let o = options(threads)?;
+    run(py, || {
+        let refs: Vec<&tape::Tape> = ts.iter().collect();
+        api::resxsr(&refs, &x, &o)
+    })
+    .map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
 
 #[pymodule]
 fn rustjoy(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -427,6 +697,11 @@ fn rustjoy(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(unresr, m)?)?;
     m.add_function(wrap_pyfunction!(heatr, m)?)?;
     m.add_function(wrap_pyfunction!(gaspr, m)?)?;
+    m.add_function(wrap_pyfunction!(thermr, m)?)?;
+    m.add_function(wrap_pyfunction!(purr, m)?)?;
+    m.add_function(wrap_pyfunction!(leapr, m)?)?;
+    m.add_function(wrap_pyfunction!(mixr, m)?)?;
+    m.add_function(wrap_pyfunction!(resxsr, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

@@ -75,8 +75,20 @@ fn opt_real(x: Option<f64>) -> Option<String> {
 
 /// Run `module` with `cards` on `inputs` (on units 20, 21, ...).
 fn run_all(module: &str, cards: &str, inputs: &[&Tape], opts: &Options) -> Result<Output, NjoyError> {
-    let tapes = inputs.iter().enumerate().map(|(i, t)| (format!("tape{}", 20 + i), (*t).clone()));
+    let units: Vec<(i32, &Tape)> = inputs.iter().enumerate().map(|(i, t)| (20 + i as i32, *t)).collect();
+    run_units(module, cards, &units, opts)
+}
+
+/// Run `module` with `cards` on `inputs` (unit number, tape).
+fn run_units(module: &str, cards: &str, inputs: &[(i32, &Tape)], opts: &Options) -> Result<Output, NjoyError> {
+    let tapes = inputs.iter().map(|(u, t)| (format!("tape{}", u), (*t).clone()));
     deck::run_module(module, cards, tapes, opts)
+}
+
+/// A list of integers on one card, ended with `/`.
+fn ints(values: &[i32]) -> String {
+    let v: Vec<String> = values.iter().map(|i| i.to_string()).collect();
+    format!("{}/\n", v.join(" "))
 }
 
 /// Take the tape on unit `u` out of `o` (an empty tape if the module did not
@@ -426,6 +438,451 @@ pub fn gaspr(endf: &Tape, pendf: &Tape, opts: &Options) -> Result<TapeOutput, Nj
     let out = unit(22, pendf.mode);
     let cards = format!("{} {} {}/\n", unit(20, endf.mode), unit(21, pendf.mode), out);
     run("gaspr", &cards, &[endf, pendf], out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// thermr
+
+/// Options for [`thermr`] (the NJOY input cards 2 to 4). There is no `new`:
+/// give the fields that NJOY needs and take the others from `Default`
+/// (`..Default::default()`).
+#[derive(Clone, Debug, Default)]
+pub struct ThermrOpts {
+    /// The material on the thermal scattering tape (`matde`; 0 when there
+    /// is no thermal tape, for example for a free gas).
+    pub mat_thermal: i32,
+    /// The material on the PENDF tape (`matdp`).
+    pub mat: i32,
+    /// The number of equi-probable angles (`nbin`).
+    pub nbin: i32,
+    /// The temperatures in K.
+    pub temperatures: Vec<f64>,
+    /// Inelastic option (`iin`): 0 none, 1 free gas, 2 S(alpha,beta).
+    pub iinc: i32,
+    /// Elastic option (`icoh`): 0 none, 1 from the ENDF-6 data (and the
+    /// older values of the NJOY manual).
+    pub icoh: i32,
+    /// Output format (`iform`): 0 E-mu-E', 1 E-E'-mu.
+    pub iform: Option<i32>,
+    /// The number of principal atoms (`natom`).
+    pub natom: Option<i32>,
+    /// The MT number for the inelastic reaction (`mtref`, 221 to 250).
+    pub mtref: i32,
+    /// The print option: 0 min, 1 max, 2 max and intermediate results.
+    pub iprint: i32,
+    /// The tolerance.
+    pub tol: f64,
+    /// The maximum energy for thermal treatment, in eV.
+    pub emax: f64,
+}
+
+/// Thermal scattering cross sections and distributions. The thermal
+/// scattering tape (MF7, for example from [`leapr`]) is on unit 20, or
+/// `None` (unit 0, for a free gas); the PENDF tape is on unit 21. The output
+/// PENDF tape (unit 22) has the mode of the input PENDF tape.
+pub fn thermr(thermal: Option<&Tape>, pendf: &Tape, o: &ThermrOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    let out = unit(22, pendf.mode);
+    let nendf = thermal.map_or(0, |t| unit(20, t.mode));
+    let mut cards = format!("{} {} {}/\n", nendf, unit(21, pendf.mode), out);
+    cards.push_str(&card(&[
+        int(o.mat_thermal),
+        int(o.mat),
+        int(o.nbin),
+        int(o.temperatures.len() as i32),
+        int(o.iinc),
+        int(o.icoh),
+        o.iform.map(|i| i.to_string()),
+        o.natom.map(|i| i.to_string()),
+        int(o.mtref),
+        int(o.iprint),
+    ]));
+    cards.push_str(&reals(&o.temperatures));
+    cards.push_str(&card(&[Some(real(o.tol)), Some(real(o.emax))]));
+    let mut inputs: Vec<(i32, &Tape)> = Vec::new();
+    if let Some(t) = thermal {
+        inputs.push((20, t));
+    }
+    inputs.push((21, pendf));
+    let mut r = run_units("thermr", &cards, &inputs, opts)?;
+    let tape = take(&mut r, out);
+    Ok(TapeOutput { tape, listing: r.listing, terminal: r.terminal })
+}
+
+// ---------------------------------------------------------------------------
+// purr
+
+/// Options for [`purr`] (the NJOY input cards 2 to 4, for one material).
+#[derive(Clone, Debug)]
+pub struct PurrOpts {
+    /// The material to process.
+    pub mat: i32,
+    /// The temperatures in K.
+    pub temperatures: Vec<f64>,
+    /// The sigma zero values in barns (including infinity, for example
+    /// `1e10`).
+    pub sigma_zeros: Vec<f64>,
+    /// The number of probability bins.
+    pub nbin: i32,
+    /// The number of resonance ladders.
+    pub nladr: i32,
+    /// The print option: 0 min, 1 max (NJOY default 1).
+    pub iprint: i32,
+    /// The number of energy points (0: all, the NJOY default).
+    pub nunx: i32,
+}
+
+impl PurrOpts {
+    /// The options for `mat`; `iprint` and `nunx` are the NJOY defaults.
+    pub fn new(mat: i32, temperatures: &[f64], sigma_zeros: &[f64], nbin: i32, nladr: i32) -> PurrOpts {
+        PurrOpts {
+            mat,
+            temperatures: temperatures.to_vec(),
+            sigma_zeros: sigma_zeros.to_vec(),
+            nbin,
+            nladr,
+            iprint: 1,
+            nunx: 0,
+        }
+    }
+}
+
+/// Probability tables for the unresolved range (the ENDF tape is on unit
+/// 20, the PENDF tape on unit 21). The output PENDF tape (unit 22) has the
+/// mode of the input PENDF tape.
+pub fn purr(endf: &Tape, pendf: &Tape, o: &PurrOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    let out = unit(22, pendf.mode);
+    let mut cards = format!("{} {} {}/\n", unit(20, endf.mode), unit(21, pendf.mode), out);
+    cards.push_str(&card(&[
+        int(o.mat),
+        int(o.temperatures.len() as i32),
+        int(o.sigma_zeros.len() as i32),
+        int(o.nbin),
+        int(o.nladr),
+        int(o.iprint),
+        int(o.nunx),
+    ]));
+    cards.push_str(&reals(&o.temperatures));
+    cards.push_str(&reals(&o.sigma_zeros));
+    cards.push_str("0/\n");
+    run("purr", &cards, &[endf, pendf], out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// leapr
+
+/// The data for one temperature of [`leapr`] (the NJOY input cards 10 to
+/// 19).
+#[derive(Clone, Debug, Default)]
+pub struct LeaprTemp {
+    /// The temperature in K. A negative value (not for the first
+    /// temperature) uses the data of the temperature before it; then the
+    /// other fields are not used.
+    pub temperature: f64,
+    /// The energy interval of the frequency spectrum rho, in eV.
+    pub delta: f64,
+    /// The frequency spectrum rho.
+    pub rho: Vec<f64>,
+    /// The translational weight.
+    pub twt: f64,
+    /// The diffusion constant (0 for a free gas).
+    pub c: f64,
+    /// The weight of the continuous distribution.
+    pub tbeta: f64,
+    /// The discrete oscillators: (energy in eV, weight).
+    pub oscillators: Vec<(f64, f64)>,
+    /// The interval of `ska` in kappa, in inverse angstroms (used when
+    /// `nsk > 0` or `ncold > 0`).
+    pub dka: f64,
+    /// The static structure factor S(kappa) (used when `nsk > 0` or
+    /// `ncold > 0`).
+    pub ska: Vec<f64>,
+    /// The coherent fraction (used when `nsk > 0`).
+    pub cfrac: f64,
+}
+
+/// The secondary scatterer of [`leapr`] (NJOY input card 6).
+#[derive(Clone, Debug, Default)]
+pub struct LeaprSecondary {
+    /// The type (`b7`): 0 S(alpha,beta) from `temperatures`, 1 free gas,
+    /// 2 diffusion.
+    pub b7: f64,
+    /// The mass ratio (awr) of the secondary scatterer.
+    pub aws: f64,
+    /// The free cross section of the secondary scatterer, in barns.
+    pub sps: f64,
+    /// The number of secondary atoms in the molecule.
+    pub mss: i32,
+    /// The data for each temperature (when `b7` is 0; the same number as
+    /// for the principal scatterer).
+    pub temperatures: Vec<LeaprTemp>,
+}
+
+/// Options for [`leapr`] (the NJOY input cards 2 to 20). There is no
+/// `new`: give the fields that NJOY needs and take the others from
+/// `Default` (`..Default::default()`, which has the NJOY defaults).
+#[derive(Clone, Debug)]
+pub struct LeaprOpts {
+    /// The title (80 characters).
+    pub title: String,
+    /// The print option: 0 min, 1 more, 2 most (NJOY default 1).
+    pub iprint: i32,
+    /// The order of the phonon expansion (NJOY default 100).
+    pub nphon: i32,
+    /// The ENDF material number.
+    pub mat: i32,
+    /// The ZA of the material.
+    pub za: f64,
+    /// Write S(alpha,beta) (0, the NJOY default) or the asymmetric
+    /// S(alpha,-beta) (1).
+    pub isabt: i32,
+    /// Write S (0, the NJOY default) or log(S) (1).
+    pub ilog: i32,
+    /// The smallest S value to keep (NJOY default 1e-75).
+    pub smin: f64,
+    /// The mass ratio (awr) of the principal scatterer.
+    pub awr: f64,
+    /// The free cross section of the principal scatterer, in barns.
+    pub spr: f64,
+    /// The number of principal atoms in the molecule.
+    pub npr: i32,
+    /// The coherent elastic option (0 none, 1 graphite, ...).
+    pub iel: i32,
+    /// The cold hydrogen and deuterium option (0 none, 1 to 4).
+    pub ncold: i32,
+    /// The S(kappa) option: 0 none, 1 Vineyard, 2 Skold.
+    pub nsk: i32,
+    /// The secondary scatterer (`nss=1`), or none.
+    pub secondary: Option<LeaprSecondary>,
+    /// The alpha values.
+    pub alpha: Vec<f64>,
+    /// The beta values.
+    pub beta: Vec<f64>,
+    /// The alpha and beta values are for room temperature (1) or not (0).
+    pub lat: i32,
+    /// The data for each temperature of the principal scatterer.
+    pub temperatures: Vec<LeaprTemp>,
+    /// The comment cards for MF1/MT451 (66 characters each; a card "$"
+    /// would end the list).
+    pub comments: Vec<String>,
+    /// The mode of the output tape.
+    pub output: Mode,
+}
+
+impl Default for LeaprOpts {
+    fn default() -> LeaprOpts {
+        LeaprOpts {
+            title: String::new(),
+            iprint: 1,
+            nphon: 100,
+            mat: 0,
+            za: 0.0,
+            isabt: 0,
+            ilog: 0,
+            smin: 1.0e-75,
+            awr: 0.0,
+            spr: 0.0,
+            npr: 0,
+            iel: 0,
+            ncold: 0,
+            nsk: 0,
+            secondary: None,
+            alpha: Vec::new(),
+            beta: Vec::new(),
+            lat: 0,
+            temperatures: Vec::new(),
+            comments: Vec::new(),
+            output: Mode::Binary,
+        }
+    }
+}
+
+/// The cards of the temperatures `temps` of one scatterer (cards 10 to 19,
+/// as `leapr` reads them).
+fn leapr_temps(cards: &mut String, o: &LeaprOpts, temps: &[LeaprTemp]) {
+    for (i, t) in temps.iter().enumerate() {
+        cards.push_str(&format!("{}/\n", real(t.temperature)));
+        if i > 0 && t.temperature < 0.0 {
+            continue;
+        }
+        cards.push_str(&card(&[Some(real(t.delta)), int(t.rho.len() as i32)]));
+        cards.push_str(&reals(&t.rho));
+        cards.push_str(&card(&[Some(real(t.twt)), Some(real(t.c)), Some(real(t.tbeta))]));
+        cards.push_str(&format!("{}/\n", t.oscillators.len()));
+        if !t.oscillators.is_empty() {
+            let e: Vec<f64> = t.oscillators.iter().map(|&(e, _)| e).collect();
+            let w: Vec<f64> = t.oscillators.iter().map(|&(_, w)| w).collect();
+            cards.push_str(&reals(&e));
+            cards.push_str(&reals(&w));
+        }
+        if o.nsk > 0 || o.ncold > 0 {
+            cards.push_str(&card(&[int(t.ska.len() as i32), Some(real(t.dka))]));
+            cards.push_str(&reals(&t.ska));
+        }
+        if o.nsk > 0 {
+            cards.push_str(&format!("{}/\n", real(t.cfrac)));
+        }
+    }
+}
+
+/// Compute the thermal scattering law S(alpha,beta) and write it as an ENDF
+/// File 7 tape (unit 20). LEAPR reads no tape.
+pub fn leapr(o: &LeaprOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    let ntemp = o.temperatures.len();
+    if let Some(s) = &o.secondary {
+        assert!(
+            s.b7 > 0.0 || s.temperatures.len() == ntemp,
+            "leapr: the secondary scatterer needs the same number of temperatures"
+        );
+    }
+    let out = unit(20, o.output);
+    let mut cards = format!("{}/\n{}/\n", out, quoted(&o.title));
+    cards.push_str(&card(&[int(ntemp as i32), int(o.iprint), int(o.nphon)]));
+    cards.push_str(&card(&[int(o.mat), Some(real(o.za)), int(o.isabt), int(o.ilog), Some(real(o.smin))]));
+    cards.push_str(&card(&[
+        Some(real(o.awr)),
+        Some(real(o.spr)),
+        int(o.npr),
+        int(o.iel),
+        int(o.ncold),
+        int(o.nsk),
+    ]));
+    match &o.secondary {
+        None => cards.push_str("0/\n"),
+        Some(s) => cards.push_str(&card(&[
+            int(1),
+            Some(real(s.b7)),
+            Some(real(s.aws)),
+            Some(real(s.sps)),
+            int(s.mss),
+        ])),
+    }
+    cards.push_str(&card(&[int(o.alpha.len() as i32), int(o.beta.len() as i32), int(o.lat)]));
+    cards.push_str(&reals(&o.alpha));
+    cards.push_str(&reals(&o.beta));
+    leapr_temps(&mut cards, o, &o.temperatures);
+    if let Some(s) = &o.secondary {
+        if !(s.b7 > 0.0) {
+            leapr_temps(&mut cards, o, &s.temperatures);
+        }
+    }
+    for c in &o.comments {
+        cards.push_str(&format!("{}/\n", quoted(c)));
+    }
+    cards.push_str("/\n");
+    run("leapr", &cards, &[], out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// mixr
+
+/// Options for [`mixr`] (the NJOY input cards 2 to 6). There is no `new`:
+/// give all the fields (`output` can come from `Default`: binary).
+#[derive(Clone, Debug)]
+pub struct MixrOpts {
+    /// The MT numbers to mix (at most 20).
+    pub mts: Vec<i32>,
+    /// For each input tape, in order: the material and its weight.
+    pub materials: Vec<(i32, f64)>,
+    /// The temperature in K.
+    pub temperature: f64,
+    /// The material number of the mixture.
+    pub mat: i32,
+    /// The ZA of the mixture.
+    pub za: f64,
+    /// The awr of the mixture.
+    pub awr: f64,
+    /// The description (66 characters).
+    pub description: String,
+    /// The mode of the output tape.
+    pub output: Mode,
+}
+
+impl Default for MixrOpts {
+    fn default() -> MixrOpts {
+        MixrOpts {
+            mts: Vec::new(),
+            materials: Vec::new(),
+            temperature: 0.0,
+            mat: 0,
+            za: 0.0,
+            awr: 0.0,
+            description: String::new(),
+            output: Mode::Binary,
+        }
+    }
+}
+
+/// Mix the cross sections of materials on PENDF tapes. Tape `i` of `tapes`
+/// is on unit `20+i` and holds material `materials[i]`; the output is on
+/// unit `20+tapes.len()`.
+pub fn mixr(tapes: &[&Tape], o: &MixrOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    assert!(!tapes.is_empty() && tapes.len() <= 10, "mixr: 1 to 10 tapes");
+    assert!(o.materials.len() == tapes.len(), "mixr: one material for each tape");
+    assert!(!o.mts.is_empty() && o.mts.len() <= 20, "mixr: 1 to 20 MT numbers");
+    let out = unit(20 + tapes.len() as i32, o.output);
+    let mut first = vec![out];
+    first.extend(tapes.iter().enumerate().map(|(i, t)| unit(20 + i as i32, t.mode)));
+    let mut cards = ints(&first);
+    cards.push_str(&ints(&o.mts));
+    let pairs: Vec<String> = o.materials.iter().map(|&(m, w)| format!("{} {}", m, real(w))).collect();
+    cards.push_str(&format!("{}/\n", pairs.join(" ")));
+    cards.push_str(&format!("{}/\n", real(o.temperature)));
+    cards.push_str(&card(&[int(o.mat), Some(real(o.za)), Some(real(o.awr))]));
+    cards.push_str(&format!("{}/\n", quoted(&o.description)));
+    run("mixr", &cards, tapes, out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// resxsr
+
+/// Options for [`resxsr`] (the NJOY input cards 2 to 5). There is no `new`:
+/// give all the fields.
+#[derive(Clone, Debug, Default)]
+pub struct ResxsrOpts {
+    /// The materials, in order: (name, 8 characters; MAT; index in
+    /// `tapes`).
+    pub materials: Vec<(String, i32, usize)>,
+    /// The maximum number of temperatures.
+    pub maxt: i32,
+    /// The lowest energy, in eV.
+    pub efirst: f64,
+    /// The highest energy, in eV.
+    pub elast: f64,
+    /// The thinning tolerance.
+    pub eps: f64,
+    /// The user identification (12 characters).
+    pub user: String,
+    /// The file version number.
+    pub version: i32,
+    /// The descriptive cards (72 characters each; read, but not written to
+    /// the file).
+    pub text: Vec<String>,
+}
+
+/// A RESXS resonance cross section file (CCCC format, binary) from the
+/// materials on PENDF tapes. Tape `i` of `tapes` is on unit `20+i`; the
+/// output is on unit `20+tapes.len()`.
+pub fn resxsr(tapes: &[&Tape], o: &ResxsrOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    // resxsr always writes a binary file; its card has a positive unit.
+    let out = 20 + tapes.len() as i32;
+    let mut cards = format!("{}/\n", out);
+    cards.push_str(&card(&[
+        int(o.materials.len() as i32),
+        int(o.maxt),
+        int(o.text.len() as i32),
+        Some(real(o.efirst)),
+        Some(real(o.elast)),
+        Some(real(o.eps)),
+    ]));
+    cards.push_str(&format!("{} {}/\n", quoted(&o.user), o.version));
+    for t in &o.text {
+        cards.push_str(&format!("{}/\n", quoted(t)));
+    }
+    for (name, mat, i) in &o.materials {
+        let t = tapes.get(*i).unwrap_or_else(|| panic!("resxsr: no tape {}", i));
+        cards.push_str(&format!("{} {} {}/\n", quoted(name), mat, unit(20 + *i as i32, t.mode)));
+    }
+    run("resxsr", &cards, tapes, -out, opts)
 }
 
 #[cfg(test)]

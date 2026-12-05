@@ -7,6 +7,9 @@
 //!   unresr) gives the NJOY2016 reference tapes.
 //! * The nis deck (moder, reconr, broadr, unresr, heatr two times, gaspr) as
 //!   function calls gives the same tapes as the deck.
+//! * The examples of thermr, purr, leapr, mixr and resxsr as function calls
+//!   give the NJOY2016 reference tapes of each deck; a free-gas thermr call
+//!   gives the same tape as its deck.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +19,10 @@ use std::process::{Command, Stdio};
 mod common;
 use common::{mask_tape, mask_text, sha256_hex};
 
-use rustjoy::api::{self, BroadrOpts, DataKind, HeatrOpts, ReconrOpts, SelectOpts, TapeOutput, UnresrOpts};
+use rustjoy::api::{
+    self, BroadrOpts, DataKind, HeatrOpts, LeaprOpts, LeaprTemp, MixrOpts, PurrOpts, ReconrOpts, ResxsrOpts, SelectOpts,
+    TapeOutput, ThermrOpts, UnresrOpts,
+};
 use rustjoy::deck::Options;
 use rustjoy::tape::{Mode, Tape};
 
@@ -209,6 +215,22 @@ fn reference(name: &str) -> BTreeMap<String, (String, usize)> {
     files
 }
 
+/// Check the tapes `tapes` (deck file name, tape) against
+/// `examples/NAME/reference.txt`.
+fn check_reference(name: &str, tapes: &[(&str, &Tape)]) {
+    let refs = reference(name);
+    for (file, t) in tapes {
+        let b = mask_tape(&t.to_bytes());
+        let (hash, len) = &refs[*file];
+        assert_eq!((sha256_hex(&b), b.len()), (hash.clone(), *len), "{}: {}", name, file);
+    }
+}
+
+/// A tape of `examples/NAME`.
+fn example_tape(name: &str, file: &str) -> Tape {
+    Tape::from_file(examples_dir().join(name).join(file), Mode::Text).unwrap()
+}
+
 /// The first four modules of `examples/pu241-unresr` as function calls give
 /// the NJOY2016 tapes 21 to 24 of that deck.
 #[test]
@@ -319,4 +341,205 @@ fn nis_deck_as_function_calls() {
     for (name, t) in tapes {
         assert!(mask_tape(&t.to_bytes()) == files[name], "{} is not the same as the deck", name);
     }
+}
+
+/// `examples/zrh-thermr` as function calls gives the NJOY2016 tapes.
+#[test]
+fn zrh_thermr_gives_the_reference_tapes() {
+    let o = opts();
+    let t21 = api::to_binary(&example_tape("zrh-thermr", "tape20"), &o).unwrap().tape;
+    let t31 = api::to_binary(&example_tape("zrh-thermr", "tape30"), &o).unwrap().tape;
+    let r = ReconrOpts { label: "reconr/pendf tape for 4025".into(), ..ReconrOpts::new(4025, 0.001) };
+    let t22 = api::reconr(&t21, &r, &o).unwrap().tape;
+    let t23 = api::broadr(&t21, &t22, &BroadrOpts::new(4025, &[296.0], 0.001), &o).unwrap().tape;
+    let th = ThermrOpts {
+        mat_thermal: 58,
+        mat: 4025,
+        nbin: 20,
+        temperatures: vec![296.0],
+        iinc: 2,
+        icoh: 0,
+        iform: Some(0),
+        natom: Some(1),
+        mtref: 227,
+        iprint: 2,
+        tol: 0.001,
+        emax: 1.00022,
+    };
+    let t24 = api::thermr(Some(&t31), &t23, &th, &o).unwrap().tape;
+    let t25 = api::thermr(Some(&t31), &t23, &ThermrOpts { iform: Some(1), ..th }, &o).unwrap().tape;
+    let t34 = api::to_text(&t24, &o).unwrap().tape;
+    check_reference(
+        "zrh-thermr",
+        &[
+            ("tape21", &t21),
+            ("tape22", &t22),
+            ("tape23", &t23),
+            ("tape24", &t24),
+            ("tape25", &t25),
+            ("tape31", &t31),
+            ("tape34", &t34),
+        ],
+    );
+}
+
+/// thermr for a free gas (no thermal tape) against its deck; `iform` and
+/// `natom` are left out of the card.
+#[test]
+fn thermr_free_gas_same_as_deck() {
+    let e = endf("n-001_H_002-ENDF8.0.endf");
+    let o = opts();
+    let p = api::reconr(&e, &ReconrOpts::new(128, 0.001), &o).unwrap().tape;
+    let p = api::broadr(&e, &p, &BroadrOpts::new(128, &[296.0], 0.001), &o).unwrap().tape;
+    let th = ThermrOpts {
+        mat: 128,
+        nbin: 8,
+        temperatures: vec![296.0],
+        iinc: 1,
+        mtref: 221,
+        tol: 0.001,
+        emax: 4.0,
+        ..Default::default()
+    };
+    let t = api::thermr(None, &p, &th, &o).unwrap();
+    check_same_as_deck("thermr", &t, "tape22", "thermr", "0 -21 -22/\n0 128 8 1 1 0,,,221 0/\n296/\n.001 4/\n", &[("tape21", &p)]);
+}
+
+/// `examples/sn119-purr` as function calls gives the NJOY2016 tapes.
+#[test]
+fn sn119_purr_gives_the_reference_tapes() {
+    let o = opts();
+    let t21 = api::to_binary(&example_tape("sn119-purr", "tape20"), &o).unwrap().tape;
+    let r = ReconrOpts { label: "reconr/pendf tape for 5046".into(), ..ReconrOpts::new(5046, 0.001) };
+    let t22 = api::reconr(&t21, &r, &o).unwrap().tape;
+    let t23 = api::broadr(&t21, &t22, &BroadrOpts::new(5046, &[293.6], 0.001), &o).unwrap().tape;
+    let t24 = api::purr(&t21, &t23, &PurrOpts::new(5046, &[293.6], &[1e10], 20, 4), &o).unwrap().tape;
+    let t34 = api::to_text(&t24, &o).unwrap().tape;
+    check_reference(
+        "sn119-purr",
+        &[("tape21", &t21), ("tape22", &t22), ("tape23", &t23), ("tape24", &t24), ("tape34", &t34)],
+    );
+}
+
+/// The leapr options of `examples/parah-leapr`: the lists and comments are
+/// read from the deck.
+fn parah_leapr() -> LeaprOpts {
+    let deck = fs::read_to_string(examples_dir().join("parah-leapr").join("input")).unwrap();
+    let lines: Vec<&str> = deck.lines().collect();
+    let start = lines.iter().position(|l| l.trim() == "59 105/").unwrap() + 1;
+    let first_comment = lines.iter().position(|l| l.trim_start().starts_with("' para-h")).unwrap();
+    let text = lines[start..first_comment].join(" ").replace('/', " / ");
+    let mut tok = text.split_whitespace();
+    let mut list = |n: usize| -> Vec<f64> {
+        let v: Vec<f64> = (0..n).map(|_| tok.next().unwrap().parse().unwrap()).collect();
+        assert_eq!(tok.next(), Some("/"));
+        v
+    };
+    let alpha = list(59);
+    let beta = list(105);
+    assert_eq!(list(1), [20.0]);
+    assert_eq!(list(2), [0.00025, 48.0]);
+    let rho = list(48);
+    assert_eq!(list(3), [0.025, 40.0, 0.475]);
+    assert_eq!(list(1), [0.0]);
+    assert_eq!(list(2), [301.0, 0.05]);
+    let ska = list(301);
+    let comments: Vec<String> = lines[first_comment..]
+        .iter()
+        .take_while(|l| l.trim() != "/")
+        .map(|l| {
+            let l = l.trim();
+            l[1..l.len() - 2].to_string()
+        })
+        .collect();
+    assert_eq!(comments.len(), 17);
+    LeaprOpts {
+        title: "para hydrogen at 20k".into(),
+        iprint: 2,
+        mat: 2,
+        za: 1001.0,
+        smin: 2e-38,
+        awr: 0.99917,
+        spr: 20.478,
+        npr: 2,
+        ncold: 2,
+        alpha,
+        beta,
+        temperatures: vec![LeaprTemp {
+            temperature: 20.0,
+            delta: 0.00025,
+            rho,
+            twt: 0.025,
+            c: 40.0,
+            tbeta: 0.475,
+            dka: 0.05,
+            ska,
+            ..Default::default()
+        }],
+        comments,
+        output: Mode::Text,
+        ..Default::default()
+    }
+}
+
+/// `examples/parah-leapr` as a function call gives the NJOY2016 tape; a
+/// binary output tape gives the same tape after `to_text`.
+#[test]
+fn parah_leapr_gives_the_reference_tape() {
+    let o = opts();
+    let l = parah_leapr();
+    let t = api::leapr(&l, &o).unwrap().tape;
+    assert_eq!(t.mode, Mode::Text);
+    check_reference("parah-leapr", &[("tape20", &t)]);
+    let b = api::leapr(&LeaprOpts { output: Mode::Binary, ..l }, &o).unwrap().tape;
+    assert_eq!(b.mode, Mode::Binary);
+    assert!(api::to_text(&b, &o).unwrap().tape == t);
+}
+
+/// `examples/mixr-h2-b10` as function calls gives the NJOY2016 tapes.
+#[test]
+fn mixr_gives_the_reference_tapes() {
+    let o = opts();
+    let pendf = |file: &str, mat: i32, label: &str| {
+        let r = ReconrOpts { label: label.into(), output: Mode::Text, ..ReconrOpts::new(mat, 0.001) };
+        api::reconr(&example_tape("mixr-h2-b10", file), &r, &o).unwrap().tape
+    };
+    let t21 = pendf("tape20", 128, "pendf tape for h-2");
+    let t31 = pendf("tape30", 525, "pendf tape for b-10");
+    let m = MixrOpts {
+        mts: vec![1, 2, 102],
+        materials: vec![(128, 0.99), (525, 0.01)],
+        temperature: 0.0,
+        mat: 9999,
+        za: 0.0,
+        awr: 1.0,
+        description: "99% h-2 and 1% b-10 (atom fractions)".into(),
+        output: Mode::Text,
+    };
+    let t40 = api::mixr(&[&t21, &t31], &m, &o).unwrap().tape;
+    check_reference("mixr-h2-b10", &[("tape21", &t21), ("tape31", &t31), ("tape40", &t40)]);
+}
+
+/// `examples/sn119-resxsr` as function calls gives the NJOY2016 tapes.
+#[test]
+fn resxsr_gives_the_reference_tapes() {
+    let o = opts();
+    let e = example_tape("sn119-resxsr", "tape20");
+    let r = ReconrOpts { label: "pendf tape for sn-119".into(), output: Mode::Text, ..ReconrOpts::new(5046, 0.001) };
+    let t21 = api::reconr(&e, &r, &o).unwrap().tape;
+    let b = BroadrOpts { temp1: Some(0.0), ..BroadrOpts::new(5046, &[293.6, 600.0], 0.001) };
+    let t22 = api::broadr(&e, &t21, &b, &o).unwrap().tape;
+    let x = ResxsrOpts {
+        materials: vec![("sn119".into(), 5046, 0)],
+        maxt: 2,
+        efirst: 1.0,
+        elast: 1000.0,
+        eps: 0.001,
+        user: "rustjoy example".into(),
+        version: 1,
+        text: vec!["sn-119 from endf/b-viii.0".into()],
+    };
+    let t30 = api::resxsr(&[&t22], &x, &o).unwrap().tape;
+    assert_eq!(t30.mode, Mode::Binary);
+    check_reference("sn119-resxsr", &[("tape21", &t21), ("tape22", &t22), ("tape30", &t30)]);
 }

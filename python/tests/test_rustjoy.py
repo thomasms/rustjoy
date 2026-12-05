@@ -5,6 +5,9 @@
   only: the libm of other systems can change the last bit of some results).
 * Calls from many Python threads at the same time give the same tapes.
 * Tape, NjoyError and the argument checks.
+* The examples of thermr, purr, leapr, mixr and resxsr as function calls
+  give the NJOY2016 reference tapes of each deck (examples/*/reference.txt;
+  Linux x86-64 only).
 """
 
 import hashlib
@@ -17,7 +20,8 @@ import pytest
 import rustjoy
 
 HERE = Path(__file__).parent
-ENDF = HERE.parent.parent / "examples" / "endf"
+EXAMPLES = HERE.parent.parent / "examples"
+ENDF = EXAMPLES / "endf"
 SN119 = ENDF / "n-050_Sn_119-ENDF8.0.endf"
 H2 = ENDF / "n-001_H_002-ENDF8.0.endf"
 
@@ -150,3 +154,129 @@ def test_arguments():
         rustjoy.to_binary(e, threads=0)
     with pytest.raises(ValueError):
         rustjoy.heatr(e, e, mat=128, q_values=[(102, 1e8)])
+
+
+def reference(name):
+    """The SHA-256 of each tape in examples/NAME/reference.txt (of the masked
+    bytes: the mask changes only binary tapes)."""
+    sums = {}
+    for line in (EXAMPLES / name / "reference.txt").read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            sums[parts[2]] = parts[0]
+    return sums
+
+
+def check_reference(name, tapes):
+    sums = reference(name)
+    for file, tape in tapes.items():
+        assert sha256(tape) == sums[file], f"{name}: {file}"
+
+
+def example(name, file="tape20"):
+    return rustjoy.Tape.from_file(EXAMPLES / name / file)
+
+
+reference_only = pytest.mark.skipif(not LINUX_X86_64, reason="reference tapes from Linux x86-64")
+
+
+@reference_only
+def test_zrh_thermr():
+    t21 = rustjoy.to_binary(example("zrh-thermr"))
+    t31 = rustjoy.to_binary(example("zrh-thermr", "tape30"))
+    t22 = rustjoy.reconr(t21, mat=4025, err=0.001, label="reconr/pendf tape for 4025")
+    t23 = rustjoy.broadr(t21, t22, mat=4025, temperatures=[296], errthn=0.001)
+    t24 = rustjoy.thermr(t31, t23, mat_thermal=58, mat=4025, nbin=20, temperatures=[296], iinc=2, icoh=0,
+                         iform=0, natom=1, mtref=227, iprint=2, tol=0.001, emax=1.00022)
+    assert t24.mode == "binary"
+    check_reference("zrh-thermr", {"tape34": rustjoy.to_text(t24)})
+
+
+def test_thermr_free_gas():
+    e = rustjoy.Tape.from_file(H2)
+    p = rustjoy.reconr(e, mat=128, err=0.001)
+    p = rustjoy.broadr(e, p, mat=128, temperatures=[296], errthn=0.001)
+    t = rustjoy.thermr(None, p, mat=128, nbin=8, temperatures=[296], iinc=1, mtref=221, tol=0.001, emax=4)
+    assert t.mode == "binary" and t.materials() == [128]
+    assert "thermr" in t.listing
+
+
+@reference_only
+def test_sn119_purr():
+    t21 = rustjoy.to_binary(example("sn119-purr"))
+    t22 = rustjoy.reconr(t21, mat=5046, err=0.001, label="reconr/pendf tape for 5046")
+    t23 = rustjoy.broadr(t21, t22, mat=5046, temperatures=[293.6], errthn=0.001)
+    t24 = rustjoy.purr(t21, t23, mat=5046, temperatures=[293.6], sigma_zeros=[1e10], nbin=20, nladr=4)
+    check_reference("sn119-purr", {"tape34": rustjoy.to_text(t24)})
+
+
+def parah_leapr():
+    """The leapr arguments of examples/parah-leapr (the lists and comments
+    are read from the deck)."""
+    lines = (EXAMPLES / "parah-leapr" / "input").read_text().splitlines()
+    start = [l.strip() for l in lines].index("59 105/") + 1
+    first = next(i for i, l in enumerate(lines) if l.lstrip().startswith("' para-h"))
+    tokens = iter(" ".join(lines[start:first]).replace("/", " / ").split())
+
+    def values(n):
+        v = [float(next(tokens)) for _ in range(n)]
+        assert next(tokens) == "/"
+        return v
+
+    alpha, beta = values(59), values(105)
+    assert values(1) == [20] and values(2) == [0.00025, 48]
+    rho = values(48)
+    assert values(3) == [0.025, 40, 0.475] and values(1) == [0] and values(2) == [301, 0.05]
+    ska = values(301)
+    comments = []
+    for l in lines[first:]:
+        if l.strip() == "/":
+            break
+        comments.append(l.strip()[1:-2])
+    assert len(comments) == 17
+    temp = {"temperature": 20, "delta": 0.00025, "rho": rho, "twt": 0.025, "c": 40, "tbeta": 0.475,
+            "dka": 0.05, "ska": ska}
+    return dict(title="para hydrogen at 20k", iprint=2, mat=2, za=1001, smin=2e-38, awr=0.99917, spr=20.478,
+                npr=2, ncold=2, alpha=alpha, beta=beta, temperatures=[temp], comments=comments)
+
+
+def test_parah_leapr():
+    args = parah_leapr()
+    t = rustjoy.leapr(**args, output="text")
+    assert t.mode == "text" and t.materials() == [2]
+    b = rustjoy.leapr(**args)
+    assert b.mode == "binary" and rustjoy.to_text(b) == t
+    if LINUX_X86_64:
+        check_reference("parah-leapr", {"tape20": t})
+    with pytest.raises(ValueError):
+        rustjoy.leapr(**dict(args, temperatures=[dict(args["temperatures"][0], tbeat=0.475)]))
+    with pytest.raises(ValueError):
+        rustjoy.leapr(**dict(args, secondary={"b7": 0, "aws": 16, "sps": 3.8, "mss": 1}))
+
+
+def test_mixr():
+    t21 = rustjoy.reconr(example("mixr-h2-b10"), mat=128, err=0.001, label="pendf tape for h-2", output="text")
+    t31 = rustjoy.reconr(example("mixr-h2-b10", "tape30"), mat=525, err=0.001, label="pendf tape for b-10",
+                         output="text")
+    args = dict(materials=[(128, 0.99), (525, 0.01)], mts=[1, 2, 102], temperature=0, mat=9999, za=0, awr=1,
+                description="99% h-2 and 1% b-10 (atom fractions)")
+    t40 = rustjoy.mixr([t21, t31], output="text", **args)
+    assert t40.materials() == [9999]
+    if LINUX_X86_64:
+        check_reference("mixr-h2-b10", {"tape21": t21, "tape31": t31, "tape40": t40})
+    with pytest.raises(ValueError):
+        rustjoy.mixr([t21], **args)
+
+
+def test_resxsr():
+    e = example("sn119-resxsr")
+    t21 = rustjoy.reconr(e, mat=5046, err=0.001, label="pendf tape for sn-119", output="text")
+    t22 = rustjoy.broadr(e, t21, mat=5046, temperatures=[293.6, 600], errthn=0.001, temp1=0)
+    args = dict(materials=[("sn119", 5046, 0)], maxt=2, efirst=1, elast=1000, eps=0.001, user="rustjoy example",
+                version=1, text=["sn-119 from endf/b-viii.0"])
+    t30 = rustjoy.resxsr([t22], **args)
+    assert t30.mode == "binary"
+    if LINUX_X86_64:
+        check_reference("sn119-resxsr", {"tape21": t21, "tape22": t22, "tape30": t30})
+    with pytest.raises(ValueError):
+        rustjoy.resxsr([], **args)
