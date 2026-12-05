@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 to 4 done.
+Status: steps 1 to 5 done.
 
 ## Goal
 
@@ -131,7 +131,7 @@ with all tests passing and a local commit.
 * Done when: all tests pass, and the corpus decks that end in an error give
   the same listing and exit code (`tools/compare.py` on a sample).
 
-### [ ] 5. Typed functions: moder, reconr, broadr, unresr (medium; mechanical)
+### [x] 5. Typed functions: moder, reconr, broadr, unresr (medium; mechanical)
 
 * One options struct for each module (for example
   `ReconrOpts { mat, err, tempr, errmax, errint, cards: Vec<String>, .. }`),
@@ -295,3 +295,31 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   run, see step 2). 76 of these cases end in an error: 64 with exit code
   77 and 12 with exit code 2.
 
+
+### Step 5 (done)
+
+* `src/api.rs`: `to_binary`, `to_text`, `select_materials` (moder),
+  `reconr`, `broadr` and `unresr`. Each takes the input tapes, an options
+  struct and `&deck::Options`, and returns
+  `Result<TapeOutput, NjoyError>`; `TapeOutput { tape, listing, terminal }`.
+* Options structs: `ReconrOpts`, `BroadrOpts`, `UnresrOpts` (one material
+  each), `SelectOpts` (with `DataKind`). Each has `new(...)` with the values
+  that NJOY needs; the others are the NJOY defaults. A field that is `None`
+  is a null value in the card, so the module itself sets the default (the
+  same as a deck that leaves it out).
+* The function writes the cards and calls `deck::run_module`. Fixed units:
+  the input tapes on 20, 21, ... and the output tape on the next unit. The
+  sign comes from the tape mode (`Mode`) of the input, or from `output`
+  in the options (reconr default: binary). broadr and unresr write the
+  mode of the input PENDF tape (NJOY does not allow a mode change there).
+* Reals are written with `{:e}` (the shortest text that reads back as the
+  same `f64`); strings in quotes, a quote two times. Lists: 5 values on a
+  line.
+* Tests: `src/api.rs` (reals read back the same; card text), and
+  `tests/api_typed.rs`: each function against a one-module deck through
+  the `rustjoy` command (same tape, and the function listing is part of
+  the deck listing); the `pu241-unresr` example as function calls gives
+  the NJOY2016 reference tapes 21 to 24; an error gives `NjoyError`.
+* Checked: `cargo test --release` passes. No change to the existing code
+  paths, so no corpus run.
+* For step 6: add `heatr` and `gaspr` to `src/api.rs` in the same way.
