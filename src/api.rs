@@ -73,14 +73,25 @@ fn opt_real(x: Option<f64>) -> Option<String> {
     x.map(real)
 }
 
+/// Run `module` with `cards` on `inputs` (on units 20, 21, ...).
+fn run_all(module: &str, cards: &str, inputs: &[&Tape], opts: &Options) -> Result<Output, NjoyError> {
+    let tapes = inputs.iter().enumerate().map(|(i, t)| (format!("tape{}", 20 + i), (*t).clone()));
+    deck::run_module(module, cards, tapes, opts)
+}
+
+/// Take the tape on unit `u` out of `o` (an empty tape if the module did not
+/// write it).
+fn take(o: &mut Output, u: i32) -> Tape {
+    let mode = if u < 0 { Mode::Binary } else { Mode::Text };
+    o.tapes.remove(&format!("tape{}", u.abs())).unwrap_or_else(|| Tape::new(mode))
+}
+
 /// Run `module` with `cards` on `inputs` (on units 20, 21, ...) and take the
 /// tape on unit `out`.
 fn run(module: &str, cards: &str, inputs: &[&Tape], out: i32, opts: &Options) -> Result<TapeOutput, NjoyError> {
-    let tapes = inputs.iter().enumerate().map(|(i, t)| (format!("tape{}", 20 + i), (*t).clone()));
-    let Output { mut tapes, listing, terminal } = deck::run_module(module, cards, tapes, opts)?;
-    let mode = if out < 0 { Mode::Binary } else { Mode::Text };
-    let tape = tapes.remove(&format!("tape{}", out.abs())).unwrap_or_else(|| Tape::new(mode));
-    Ok(TapeOutput { tape, listing, terminal })
+    let mut o = run_all(module, cards, inputs, opts)?;
+    let tape = take(&mut o, out);
+    Ok(TapeOutput { tape, listing: o.listing, terminal: o.terminal })
 }
 
 // ---------------------------------------------------------------------------
@@ -313,6 +324,108 @@ pub fn unresr(endf: &Tape, pendf: &Tape, o: &UnresrOpts, opts: &Options) -> Resu
     cards.push_str(&reals(&o.sigma_zeros));
     cards.push_str("0/\n");
     run("unresr", &cards, &[endf, pendf], out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// heatr
+
+/// Options for [`heatr`] (the NJOY input cards 2 to 5).
+#[derive(Clone, Debug)]
+pub struct HeatrOpts {
+    /// The material to process.
+    pub mat: i32,
+    /// The MT numbers of the partial kermas (`mtk`: 302, 303, 304, 318,
+    /// 401, 442 to 447, ...). The total (MT301) is always given.
+    pub partial_kermas: Vec<i32>,
+    /// User Q values: (MT, Q in eV). A variable Q (Q >= 99e6, with a TAB1
+    /// card) is not supported here.
+    pub q_values: Vec<(i32, f64)>,
+    /// The number of temperatures to process (0: all on the PENDF tape).
+    pub ntemp: i32,
+    /// Gamma rays are deposited locally (`local=1`), not transported.
+    pub local: bool,
+    /// The print option: 0 min, 1 max, 2 check.
+    pub iprint: i32,
+    /// The displacement energy for damage, in eV (NJOY default: from a
+    /// table).
+    pub ed: Option<f64>,
+    /// Write the graphical check output (`nplot`, unit 23, text).
+    pub plot: bool,
+}
+
+impl HeatrOpts {
+    /// The options for `mat` with the partial kermas `partial_kermas`; the
+    /// other values are the NJOY defaults.
+    pub fn new(mat: i32, partial_kermas: &[i32]) -> HeatrOpts {
+        HeatrOpts {
+            mat,
+            partial_kermas: partial_kermas.to_vec(),
+            q_values: Vec::new(),
+            ntemp: 0,
+            local: false,
+            iprint: 0,
+            ed: None,
+            plot: false,
+        }
+    }
+}
+
+/// The result of [`heatr`].
+#[derive(Clone, Debug)]
+pub struct HeatrOutput {
+    /// The output PENDF tape.
+    pub tape: Tape,
+    /// The graphical check output (when `HeatrOpts::plot` is set).
+    pub plot: Option<Tape>,
+    /// The listing, without the banner.
+    pub listing: Vec<u8>,
+    /// The terminal output.
+    pub terminal: Vec<u8>,
+}
+
+/// Heating (KERMA) and damage energy production (the ENDF tape is on unit
+/// 20, the PENDF tape on unit 21). The output PENDF tape (unit 22) has the
+/// mode of the input PENDF tape.
+pub fn heatr(endf: &Tape, pendf: &Tape, o: &HeatrOpts, opts: &Options) -> Result<HeatrOutput, NjoyError> {
+    assert!(o.q_values.iter().all(|&(_, q)| q < 99e6), "heatr: a variable Q value is not supported");
+    let out = unit(22, pendf.mode);
+    let nplot = if o.plot { 23 } else { 0 };
+    let mut cards = format!("{} {} {} {}/\n", unit(20, endf.mode), unit(21, pendf.mode), out, nplot);
+    cards.push_str(&card(&[
+        int(o.mat),
+        int(o.partial_kermas.len() as i32),
+        int(o.q_values.len() as i32),
+        int(o.ntemp),
+        int(o.local as i32),
+        int(o.iprint),
+        opt_real(o.ed),
+    ]));
+    if !o.partial_kermas.is_empty() {
+        let mts: Vec<String> = o.partial_kermas.iter().map(|m| m.to_string()).collect();
+        cards.push_str(&format!("{}/\n", mts.join(" ")));
+    }
+    if !o.q_values.is_empty() {
+        let mts: Vec<String> = o.q_values.iter().map(|(m, _)| m.to_string()).collect();
+        cards.push_str(&format!("{}/\n", mts.join(" ")));
+        let qs: Vec<f64> = o.q_values.iter().map(|&(_, q)| q).collect();
+        cards.push_str(&reals(&qs));
+    }
+    let mut r = run_all("heatr", &cards, &[endf, pendf], opts)?;
+    let tape = take(&mut r, out);
+    let plot = if o.plot { Some(take(&mut r, nplot)) } else { None };
+    Ok(HeatrOutput { tape, plot, listing: r.listing, terminal: r.terminal })
+}
+
+// ---------------------------------------------------------------------------
+// gaspr
+
+/// Gas production (MT203 to MT207) (the ENDF tape is on unit 20, the PENDF
+/// tape on unit 21). The output PENDF tape (unit 22) has the mode of the
+/// input PENDF tape.
+pub fn gaspr(endf: &Tape, pendf: &Tape, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    let out = unit(22, pendf.mode);
+    let cards = format!("{} {} {}/\n", unit(20, endf.mode), unit(21, pendf.mode), out);
+    run("gaspr", &cards, &[endf, pendf], out, opts)
 }
 
 #[cfg(test)]

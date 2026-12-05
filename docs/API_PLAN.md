@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 to 5 done.
+Status: steps 1 to 6 done.
 
 ## Goal
 
@@ -141,7 +141,7 @@ with all tests passing and a local commit.
 * Done when: for each function, a test gives the same tapes as the matching
   deck through the `rustjoy` command.
 
-### [ ] 6. Typed functions: heatr, gaspr; the nis deck in Rust (small; mechanical)
+### [x] 6. Typed functions: heatr, gaspr; the nis deck in Rust (small; mechanical)
 
 * Add `heatr` and `gaspr`.
 * A test runs the whole nis deck as function calls and compares the
@@ -322,4 +322,27 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   the NJOY2016 reference tapes 21 to 24; an error gives `NjoyError`.
 * Checked: `cargo test --release` passes. No change to the existing code
   paths, so no corpus run.
-* For step 6: add `heatr` and `gaspr` to `src/api.rs` in the same way.
+
+### Step 6 (done)
+
+* `src/api.rs`: `heatr(endf, pendf, &HeatrOpts, &Options)` returns
+  `HeatrOutput { tape, plot, listing, terminal }`; `plot` is the `nplot`
+  tape (unit 23, text) when `HeatrOpts::plot` is set. `HeatrOpts`: `mat`,
+  `partial_kermas`, `q_values` (MT, Q), `ntemp`, `local`, `iprint`, `ed`,
+  `plot`. A variable Q (Q >= 99e6, with a TAB1 card) is not supported
+  (assert). `gaspr(endf, pendf, &Options)` returns `TapeOutput`. Both
+  write the mode of the input PENDF tape.
+* Internal: `run_all` gives the whole `Output`; `take` takes one tape.
+* `tests/api_typed.rs`: heatr (the nis cards with a plot tape, and a user
+  Q value with `ed`) and gaspr against their one-module decks; the nis deck
+  (`nisdata/decks.py`, `njoy(mat)`) on Sn-119 (MAT 5046) as 11 function
+  calls gives the same 12 tapes as the deck through the `rustjoy` command
+  (tape35 is the final PENDF tape).
+* Note: a deck card with fewer values than the module reads, and no `/`,
+  takes values from the next card (heatr card 1 reads 4 values). The
+  functions always end a card with `/`.
+* Checked: `cargo test --release` passes.
+* For step 7 (Python): the functions to wrap are `to_binary`, `to_text`,
+  `select_materials`, `reconr`, `broadr`, `unresr`, `heatr` and `gaspr`
+  in `src/api.rs`; the error is `deck::NjoyError`. The nis test in
+  `tests/api_typed.rs` shows the call order.
