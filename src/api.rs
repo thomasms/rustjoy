@@ -885,6 +885,471 @@ pub fn resxsr(tapes: &[&Tape], o: &ResxsrOpts, opts: &Options) -> Result<TapeOut
     run("resxsr", &cards, tapes, -out, opts)
 }
 
+// ---------------------------------------------------------------------------
+// gaminr
+
+/// Options for [`gaminr`] (the NJOY input cards 2 to 7). There is no `new`:
+/// give the fields that you need with `..Default::default()`.
+#[derive(Clone, Debug)]
+pub struct GaminrOpts {
+    /// The materials to process, in order. Each one uses the same reaction
+    /// list.
+    pub materials: Vec<i32>,
+    /// The gamma group structure option (1: `groups`, 2 to 10: built in).
+    pub igg: i32,
+    /// The weight function option (1: `weight`, 2: constant, 3: 1/E with
+    /// roll-offs).
+    pub iwt: i32,
+    /// The Legendre order.
+    pub lord: i32,
+    /// The print option: 0 min, 1 max (NJOY default 1).
+    pub iprint: i32,
+    /// The run title (66 characters).
+    pub title: String,
+    /// The group bounds in eV, for `igg` 1 (the number of groups plus one
+    /// values).
+    pub groups: Vec<f64>,
+    /// The weight function as the values of a TAB1 record, for `iwt` 1.
+    pub weight: Vec<f64>,
+    /// The reactions to process: (MF, MT, name). After this list, `auto`
+    /// processes all the standard reactions.
+    pub reactions: Vec<(i32, i32, String)>,
+    /// Process all the standard reactions after `reactions` (the card
+    /// `-1/`; the default).
+    pub auto: bool,
+    /// The mode of the output GENDF tape.
+    pub output: Mode,
+}
+
+impl Default for GaminrOpts {
+    fn default() -> GaminrOpts {
+        GaminrOpts {
+            materials: Vec::new(),
+            igg: 0,
+            iwt: 0,
+            lord: 0,
+            iprint: 1,
+            title: String::new(),
+            groups: Vec::new(),
+            weight: Vec::new(),
+            reactions: Vec::new(),
+            auto: true,
+            output: Mode::Binary,
+        }
+    }
+}
+
+/// Multigroup photon interaction cross sections (the photon ENDF tape is on
+/// unit 20, its PENDF tape on unit 21; the output GENDF tape is on unit 22).
+pub fn gaminr(endf: &Tape, pendf: &Tape, o: &GaminrOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    assert!(!o.materials.is_empty(), "gaminr: no material");
+    assert!(o.materials.iter().all(|&m| m > 0), "gaminr: a material must be positive");
+    assert!(o.reactions.iter().all(|r| r.0 > 0), "gaminr: a reaction MF must be positive");
+    let out = unit(22, o.output);
+    let mut cards = ints(&[unit(20, endf.mode), unit(21, pendf.mode), 0, out]);
+    cards.push_str(&ints(&[o.materials[0], o.igg, o.iwt, o.lord, o.iprint]));
+    cards.push_str(&format!("{}/\n", quoted(&o.title)));
+    if o.igg == 1 {
+        cards.push_str(&format!("{}/\n", o.groups.len() as i32 - 1));
+        cards.push_str(&reals(&o.groups));
+    }
+    if o.iwt == 1 {
+        cards.push_str(&reals(&o.weight));
+    }
+    for (i, _) in o.materials.iter().enumerate() {
+        for (mf, mt, name) in &o.reactions {
+            cards.push_str(&format!("{} {} {}/\n", mf, mt, quoted(name)));
+        }
+        cards.push_str(if o.auto { "-1/\n" } else { "0/\n" });
+        cards.push_str(&format!("{}/\n", o.materials.get(i + 1).copied().unwrap_or(0)));
+    }
+    run("gaminr", &cards, &[endf, pendf], out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// groupr
+
+/// The flux calculator input of [`groupr`] (NJOY card 8a; used when `iwt`
+/// is negative). The flux is not written to a tape (`ninwt` 0).
+#[derive(Clone, Debug)]
+pub struct GrouprFlux {
+    /// The upper energy limit of the calculation, in eV.
+    pub fehi: f64,
+    /// The potential scattering cross section, in barns.
+    pub sigpot: f64,
+    /// The maximum number of points in the flux.
+    pub nflmax: i32,
+    /// The sigma zero index to use (NJOY default 1).
+    pub jsigz: i32,
+    /// The alpha of an admixed moderator (0: none).
+    pub alpha2: f64,
+    /// The cross section of the admixed moderator.
+    pub sam: f64,
+    /// The heterogeneity parameter.
+    pub beta: f64,
+    /// The alpha of an external moderator (0: none).
+    pub alpha3: f64,
+    /// The fraction of the external moderator.
+    pub gamma: f64,
+}
+
+impl Default for GrouprFlux {
+    fn default() -> GrouprFlux {
+        GrouprFlux { fehi: 0.0, sigpot: 0.0, nflmax: 0, jsigz: 1, alpha2: 0.0, sam: 0.0, beta: 0.0, alpha3: 0.0, gamma: 0.0 }
+    }
+}
+
+/// Options for [`groupr`] (the NJOY input cards 2 to 9, for one material).
+/// There is no `new`: give the fields that you need with
+/// `..Default::default()`.
+#[derive(Clone, Debug)]
+pub struct GrouprOpts {
+    /// The material to process.
+    pub mat: i32,
+    /// The neutron group structure option (1: `neutron_groups`, 2 to 34:
+    /// built in).
+    pub ign: i32,
+    /// The gamma group structure option (0: none, 1: `gamma_groups`, 2 to
+    /// 10: built in).
+    pub igg: i32,
+    /// The weight function option (1: `weight` as a TAB1 record, 4:
+    /// `weight` is `eb tb ec tc`, 2, 3 and 5 to 12: built in; negative:
+    /// the flux calculator with `flux`). 0 (the flux from a tape) is not
+    /// supported.
+    pub iwt: i32,
+    /// The Legendre order.
+    pub lord: i32,
+    /// The print option: 0 min, 1 max (NJOY default 1).
+    pub iprint: i32,
+    /// The smoothing option: 0 off, 1 on (NJOY default 1).
+    pub ismooth: i32,
+    /// The run title (66 characters).
+    pub title: String,
+    /// The temperatures in K.
+    pub temperatures: Vec<f64>,
+    /// The sigma zero values in barns (groupr uses infinity for the first
+    /// one).
+    pub sigma_zeros: Vec<f64>,
+    /// The neutron group bounds in eV, for `ign` 1.
+    pub neutron_groups: Vec<f64>,
+    /// The gamma group bounds in eV, for `igg` 1.
+    pub gamma_groups: Vec<f64>,
+    /// The weight function values, for `iwt` 1 and 4 (and -1 and -4).
+    pub weight: Vec<f64>,
+    /// The flux calculator input, for a negative `iwt`.
+    pub flux: Option<GrouprFlux>,
+    /// The reactions to process at each temperature: (MF, MT, name). An MT
+    /// of `None` processes all the reactions of that MF.
+    pub reactions: Vec<(i32, Option<i32>, String)>,
+    /// The mode of the output GENDF tape.
+    pub output: Mode,
+}
+
+impl Default for GrouprOpts {
+    fn default() -> GrouprOpts {
+        GrouprOpts {
+            mat: 0,
+            ign: 0,
+            igg: 0,
+            iwt: 0,
+            lord: 0,
+            iprint: 1,
+            ismooth: 1,
+            title: String::new(),
+            temperatures: Vec::new(),
+            sigma_zeros: Vec::new(),
+            neutron_groups: Vec::new(),
+            gamma_groups: Vec::new(),
+            weight: Vec::new(),
+            flux: None,
+            reactions: Vec::new(),
+            output: Mode::Binary,
+        }
+    }
+}
+
+/// Multigroup cross sections (GENDF) from the ENDF tape (unit 20) and the
+/// PENDF tape (unit 21); the output GENDF tape is on unit 22.
+pub fn groupr(endf: &Tape, pendf: &Tape, o: &GrouprOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    assert!(o.mat > 0, "groupr: the material must be positive");
+    assert!(o.iwt != 0, "groupr: iwt 0 (the flux from a tape) is not supported");
+    assert!((o.iwt < 0) == o.flux.is_some(), "groupr: flux is needed when (and only when) iwt is negative");
+    assert!(!o.temperatures.is_empty() && !o.sigma_zeros.is_empty(), "groupr: no temperature or sigma zero");
+    assert!(o.reactions.iter().all(|r| r.0 > 0), "groupr: a reaction MF must be positive");
+    let out = unit(22, o.output);
+    let mut cards = ints(&[unit(20, endf.mode), unit(21, pendf.mode), 0, out]);
+    cards.push_str(&ints(&[
+        o.mat,
+        o.ign,
+        o.igg,
+        o.iwt,
+        o.lord,
+        o.temperatures.len() as i32,
+        o.sigma_zeros.len() as i32,
+        o.iprint,
+        o.ismooth,
+    ]));
+    cards.push_str(&format!("{}/\n", quoted(&o.title)));
+    cards.push_str(&reals(&o.temperatures));
+    cards.push_str(&reals(&o.sigma_zeros));
+    if o.ign.abs() == 1 {
+        cards.push_str(&format!("{}/\n", o.neutron_groups.len() as i32 - 1));
+        cards.push_str(&reals(&o.neutron_groups));
+    }
+    if o.igg == 1 {
+        cards.push_str(&format!("{}/\n", o.gamma_groups.len() as i32 - 1));
+        cards.push_str(&reals(&o.gamma_groups));
+    }
+    if let Some(f) = &o.flux {
+        cards.push_str(&card(&[
+            Some(real(f.fehi)),
+            Some(real(f.sigpot)),
+            int(f.nflmax),
+            int(0),
+            int(f.jsigz),
+            Some(real(f.alpha2)),
+            Some(real(f.sam)),
+            Some(real(f.beta)),
+            Some(real(f.alpha3)),
+            Some(real(f.gamma)),
+        ]));
+    }
+    if o.iwt.abs() == 1 || o.iwt.abs() == 4 {
+        cards.push_str(&reals(&o.weight));
+    }
+    for _ in &o.temperatures {
+        for (mf, mt, name) in &o.reactions {
+            match mt {
+                Some(mt) => cards.push_str(&format!("{} {} {}/\n", mf, mt, quoted(name))),
+                None => cards.push_str(&format!("{}/\n", mf)),
+            }
+        }
+        cards.push_str("0/\n");
+    }
+    cards.push_str("0/\n");
+    run("groupr", &cards, &[endf, pendf], out, opts)
+}
+
+// ---------------------------------------------------------------------------
+// dtfr
+
+/// Options for [`dtfr`] (the NJOY input cards 2 to 7). There is no `new`:
+/// give the fields that you need with `..Default::default()`.
+#[derive(Clone, Debug, Default)]
+pub struct DtfrOpts {
+    /// The print option: 0 min, 1 max.
+    pub iprint: i32,
+    /// The plot option: 0 none, 1 one plot a page, 2 four plots a page
+    /// (used when `plot` is set).
+    pub ifilm: i32,
+    /// The edit option: 0 the table layout below, 1 CLAW (only `nlmax`
+    /// and `ng`).
+    pub iedit: i32,
+    /// The number of neutron tables.
+    pub nlmax: i32,
+    /// The number of neutron groups.
+    pub ng: i32,
+    /// The position of the total cross section.
+    pub iptotl: i32,
+    /// The position of the in-group scattering.
+    pub ipingp: i32,
+    /// The table length.
+    pub itabl: i32,
+    /// The number of thermal groups (0: none; then `mti`, `mtc` and `nlc`
+    /// are used).
+    pub nthrm: i32,
+    /// The thermal incoherent MT.
+    pub mti: i32,
+    /// The thermal coherent MT.
+    pub mtc: i32,
+    /// The number of coherent Legendre orders.
+    pub nlc: i32,
+    /// The names of the edits (6 characters; `iptotl - 3` names).
+    pub edit_names: Vec<String>,
+    /// The edits: (position, MT, multiplicity).
+    pub edits: Vec<(i32, i32, i32)>,
+    /// The number of photon tables.
+    pub nptabl: i32,
+    /// The number of photon groups.
+    pub ngp: i32,
+    /// The materials: (name, 6 characters; MAT; sigma zero index;
+    /// temperature in K).
+    pub materials: Vec<(String, i32, i32, f64)>,
+    /// Write the plot tape (`DtfrOutput::plot`).
+    pub plot: bool,
+}
+
+/// The result of [`dtfr`].
+#[derive(Clone, Debug)]
+pub struct DtfrOutput {
+    /// The output tape (DTF tables, text).
+    pub tape: Tape,
+    /// The plot tape (when `DtfrOpts::plot` is set).
+    pub plot: Option<Tape>,
+    /// The listing, without the banner.
+    pub listing: Vec<u8>,
+    /// The terminal output.
+    pub terminal: Vec<u8>,
+}
+
+/// DTF format tables from the GENDF tape (unit 20; the PENDF tape, if
+/// any, is on unit 21). The output tape is on unit 22 (text), the plot tape
+/// on unit 23.
+pub fn dtfr(gendf: &Tape, pendf: Option<&Tape>, o: &DtfrOpts, opts: &Options) -> Result<DtfrOutput, NjoyError> {
+    assert!(o.materials.iter().all(|m| m.1 != 0), "dtfr: a material must not be 0");
+    let npend = pendf.map_or(0, |t| unit(21, t.mode));
+    let nplot = if o.plot { 23 } else { 0 };
+    let mut cards = ints(&[unit(20, gendf.mode), 22, npend, nplot]);
+    cards.push_str(&ints(&[o.iprint, o.ifilm, o.iedit]));
+    if o.iedit == 0 {
+        cards.push_str(&ints(&[o.nlmax, o.ng, o.iptotl, o.ipingp, o.itabl, o.edits.len() as i32, o.nthrm]));
+        if o.nthrm != 0 {
+            cards.push_str(&ints(&[o.mti, o.mtc, o.nlc]));
+        }
+        if o.nlmax > 0 && !o.edits.is_empty() {
+            if o.iptotl - 3 != 0 {
+                let names: Vec<String> = o.edit_names.iter().map(|s| quoted(s)).collect();
+                cards.push_str(&format!("{}/\n", names.join(" ")));
+            }
+            let v: Vec<i32> = o.edits.iter().flat_map(|&(p, mt, m)| [p, mt, m]).collect();
+            cards.push_str(&ints(&v));
+        }
+    } else {
+        cards.push_str(&ints(&[o.nlmax, o.ng]));
+    }
+    cards.push_str(&ints(&[o.nptabl, o.ngp]));
+    for (name, mat, jsigz, temp) in &o.materials {
+        cards.push_str(&format!("{} {} {} {}/\n", quoted(name), mat, jsigz, real(*temp)));
+    }
+    cards.push_str("/\n");
+    let mut inputs: Vec<(i32, &Tape)> = vec![(20, gendf)];
+    if let Some(t) = pendf {
+        inputs.push((21, t));
+    }
+    let mut r = run_units("dtfr", &cards, &inputs, opts)?;
+    let tape = take(&mut r, 22);
+    let plot = if o.plot { Some(take(&mut r, nplot)) } else { None };
+    Ok(DtfrOutput { tape, plot, listing: r.listing, terminal: r.terminal })
+}
+
+// ---------------------------------------------------------------------------
+// powr
+
+/// A material of the fast library of [`powr`] (lib 1; NJOY cards 3 to 5).
+#[derive(Clone, Debug)]
+pub struct PowrFast {
+    /// The material.
+    pub mat: i32,
+    /// The reference temperature in K (NJOY default 300).
+    pub rtemp: f64,
+    /// The f-factor option: 0 no, 1 yes (NJOY default 1).
+    pub iff: i32,
+    /// The maximum number of sigma zeros (0: all, the NJOY default).
+    pub nsgz: i32,
+    /// The index of the reference sigma zero (NJOY default 1).
+    pub izref: i32,
+    /// The name of the nuclide (12 characters).
+    pub name: String,
+    /// The name of the fission spectrum (40 characters).
+    pub fission_spectrum: String,
+}
+
+impl Default for PowrFast {
+    fn default() -> PowrFast {
+        PowrFast { mat: 0, rtemp: 300.0, iff: 1, nsgz: 0, izref: 1, name: String::new(), fission_spectrum: String::new() }
+    }
+}
+
+/// A material of the thermal library of [`powr`] (lib 2; NJOY cards 3 to
+/// 5).
+#[derive(Clone, Debug)]
+pub struct PowrThermal {
+    /// The material.
+    pub mat: i32,
+    /// The temperature identifier (NJOY default 300).
+    pub idtemp: i32,
+    /// The isotope name (12 characters).
+    pub name: String,
+    /// The transport correction option: 0 no, 1 yes.
+    pub itrc: i32,
+    /// The thermal inelastic MT.
+    pub mti: i32,
+    /// The thermal elastic MT.
+    pub mtc: i32,
+    /// Up to 8 values: xi, alpha, mubar, nu, kappa fission, kappa capture,
+    /// lambda, sigma s (the values that are not given are 0).
+    pub values: Vec<f64>,
+}
+
+impl Default for PowrThermal {
+    fn default() -> PowrThermal {
+        PowrThermal { mat: 0, idtemp: 300, name: String::new(), itrc: 0, mti: 0, mtc: 0, values: Vec::new() }
+    }
+}
+
+/// The library that [`powr`] makes.
+#[derive(Clone, Debug)]
+pub enum PowrLib {
+    /// lib 1: the EPRI-CELL fast library (GAMTAP input).
+    Fast(Vec<PowrFast>),
+    /// lib 2: the EPRI-CELL thermal library (LIBRAR input).
+    Thermal(Vec<PowrThermal>),
+    /// lib 3: the EPRI-CPM library (CLIB input). The cards after card 2,
+    /// as in a deck: which cards follow depends on the values on the cards
+    /// and on the data on the GENDF tape.
+    Cpm(String),
+}
+
+/// Options for [`powr`].
+#[derive(Clone, Debug)]
+pub struct PowrOpts {
+    /// The library and its input.
+    pub lib: PowrLib,
+    /// The print option: 0 min, 1 max.
+    pub iprint: i32,
+    /// The group collapse option: 0 yes, 1 no.
+    pub iclaps: i32,
+}
+
+/// Input for the EPRI-CELL and EPRI-CPM codes from the GENDF tape (unit
+/// 20); the output tape is on unit 21 (text).
+pub fn powr(gendf: &Tape, o: &PowrOpts, opts: &Options) -> Result<TapeOutput, NjoyError> {
+    let lib = match &o.lib {
+        PowrLib::Fast(_) => 1,
+        PowrLib::Thermal(_) => 2,
+        PowrLib::Cpm(_) => 3,
+    };
+    let mut cards = ints(&[unit(20, gendf.mode), 21]);
+    cards.push_str(&ints(&[lib, o.iprint, o.iclaps]));
+    match &o.lib {
+        PowrLib::Fast(mats) => {
+            assert!(mats.iter().all(|m| m.mat > 0), "powr: a material must be positive");
+            for m in mats {
+                cards.push_str(&card(&[int(m.mat), Some(real(m.rtemp)), int(m.iff), int(m.nsgz), int(m.izref)]));
+                cards.push_str(&format!("{}/\n{}/\n", quoted(&m.name), quoted(&m.fission_spectrum)));
+            }
+            cards.push_str("0/\n");
+        }
+        PowrLib::Thermal(mats) => {
+            assert!(mats.iter().all(|m| m.mat != 0), "powr: a material must not be 0");
+            assert!(mats.iter().all(|m| m.values.len() <= 8), "powr: more than 8 values");
+            for m in mats {
+                cards.push_str(&format!("{} {} {}/\n", m.mat, m.idtemp, quoted(&m.name)));
+                cards.push_str(&ints(&[m.itrc, m.mti, m.mtc]));
+                cards.push_str(&reals(&m.values));
+            }
+            cards.push_str("0/\n");
+        }
+        PowrLib::Cpm(c) => {
+            cards.push_str(c);
+            if !c.is_empty() && !c.ends_with('\n') {
+                cards.push('\n');
+            }
+        }
+    }
+    run("powr", &cards, &[gendf], 21, opts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

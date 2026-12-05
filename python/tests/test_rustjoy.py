@@ -5,9 +5,10 @@
   only: the libm of other systems can change the last bit of some results).
 * Calls from many Python threads at the same time give the same tapes.
 * Tape, NjoyError and the argument checks.
-* The examples of thermr, purr, leapr, mixr and resxsr as function calls
-  give the NJOY2016 reference tapes of each deck (examples/*/reference.txt;
-  Linux x86-64 only).
+* The examples of thermr, purr, leapr, mixr, resxsr, gaminr, dtfr and
+  groupr as function calls give the NJOY2016 reference tapes of each deck
+  (examples/*/reference.txt; Linux x86-64 only).
+* powr (fast, thermal and CPM libraries) runs on an H-2 GENDF tape.
 """
 
 import hashlib
@@ -280,3 +281,104 @@ def test_resxsr():
         check_reference("sn119-resxsr", {"tape21": t21, "tape22": t22, "tape30": t30})
     with pytest.raises(ValueError):
         rustjoy.resxsr([], **args)
+
+
+def test_photon_gaminr_dtfr():
+    t30 = example("photon-gaminr", "tape30")
+    label = "pendf tape for photon interaction cross sections from dlc7e"
+    h = rustjoy.reconr(t30, mat=1, err=0.001, label=label, cards=["1-hydrogen"], output="text")
+    u = rustjoy.reconr(t30, mat=92, err=0.001, label=label, cards=["92-uranium"], output="text")
+    # The deck reconr writes both materials to one tape: join the two text
+    # tapes (the tape label of u and the tape end of h are left out).
+    hl = h.to_bytes().splitlines(keepends=True)
+    ul = u.to_bytes().splitlines(keepends=True)
+    t31 = rustjoy.Tape.from_bytes(b"".join(hl[:-1] + ul[1:]), "text")
+    t33 = rustjoy.gaminr(example("photon-gaminr", "tape32"), t31, materials=[1, 92], igg=3, iwt=3, lord=4,
+                         title="12 group photon interaction library", output="text")
+    assert t33.materials() == [1, 92]
+    args = dict(materials=[("h", 1, 1, 0.0), ("u", 92, 1, 0.0)], iprint=1, ifilm=1, nlmax=5, ng=12, iptotl=4,
+                ipingp=5, itabl=16, edit_names=["pheat"], edits=[(1, 621, 1)])
+    t34, t36 = rustjoy.dtfr(t33, t31, plot=True, **args)
+    assert t34.mode == "text" and t36.mode == "text"
+    assert rustjoy.dtfr(t33, t31, **args) == t34
+    if LINUX_X86_64:
+        check_reference("photon-gaminr", {"tape31": t31, "tape33": t33, "tape34": t34, "tape36": t36})
+    with pytest.raises(ValueError):
+        rustjoy.gaminr(t30, t31, materials=[], igg=3, iwt=3, lord=4)
+    with pytest.raises(ValueError):
+        rustjoy.dtfr(t33, None, materials=[("x", 0, 1, 0.0)])
+
+
+def fe_groups():
+    """The 141 group bounds of examples/fe-groupr/input."""
+    lines = (EXAMPLES / "fe-groupr" / "input").read_text().splitlines()
+    i = [l.strip() for l in lines].index("140 /")
+    v = []
+    for l in lines[i + 1:]:
+        v += [float(x) for x in l.replace("/", " ").split()]
+        if l.rstrip().endswith("/"):
+            break
+    assert len(v) == 141
+    return v
+
+
+def test_fe_groupr():
+    t21 = rustjoy.to_binary(example("fe-groupr"))
+    t22 = rustjoy.reconr(t21, mat=2600, err=0.1, label="PENDF for data from IRDF2")
+    t23 = rustjoy.broadr(t21, t22, mat=2600, temperatures=[300], errthn=0.001, temp1=293.6, thnmax=6e7,
+                         errmax=0.003)
+    args = dict(mat=2600, ign=1, igg=0, iwt=2, lord=0, temperatures=[300], sigma_zeros=[1e10],
+                title="Fe Reactions", neutron_groups=fe_groups(), output="text")
+    t31 = rustjoy.groupr(t21, t23, reactions=[(10, None, "")], **args)
+    rx = [(40240510, 5, "(n,x) 24051 production"), (40250540, 5, "(n,x) 25054 production"),
+          (40250560, 5, "(n,x) 25056 production"), (40260530, 5, "(n,x) 26053 production")]
+    t32 = rustjoy.groupr(t21, t23, reactions=rx, **args)
+    assert t31.mode == "text" and t31.materials() == [2600]
+    if LINUX_X86_64:
+        check_reference("fe-groupr", {"tape21": t21, "tape22": t22, "tape23": t23, "tape31": t31, "tape32": t32})
+    with pytest.raises(ValueError):
+        rustjoy.groupr(t21, t23, reactions=rx, **{**args, "iwt": -2})
+    with pytest.raises(ValueError):
+        rustjoy.groupr(t21, t23, reactions=rx, flux={"fehi": 1e4, "x": 1}, **{**args, "iwt": -2})
+
+
+@pytest.fixture(scope="module")
+def h2_pendf():
+    e = rustjoy.to_binary(rustjoy.Tape.from_file(H2))
+    p = rustjoy.reconr(e, mat=128, err=0.005)
+    return e, rustjoy.broadr(e, p, mat=128, temperatures=[300], errthn=0.005)
+
+
+def h2_gendf(h2_pendf, ign):
+    e, p = h2_pendf
+    return rustjoy.groupr(e, p, mat=128, ign=ign, igg=0, iwt=3, lord=1, iprint=0, title="gendf",
+                          temperatures=[300], sigma_zeros=[1e10], reactions=[(3, None, ""), (6, None, "")])
+
+
+def test_groupr_flux_calculator(h2_pendf):
+    e, p = h2_pendf
+    g = rustjoy.groupr(e, p, mat=128, ign=3, igg=1, iwt=-4, lord=1, iprint=0, title="h-2 flux",
+                       temperatures=[300], sigma_zeros=[1e10, 10], gamma_groups=[1e4, 1e6, 2e7],
+                       weight=[0.1, 0.025, 8.2e5, 1.4e6], flux={"fehi": 1e4, "sigpot": 3.4, "nflmax": 2000},
+                       reactions=[(3, None, ""), (6, 2, "elastic"), (16, 102, "gamma")])
+    assert g.mode == "binary" and g.materials() == [128]
+
+
+def test_powr(h2_pendf):
+    f = rustjoy.powr(h2_gendf(h2_pendf, 6), lib=1, iprint=1,
+                     materials=[{"mat": 128, "name": "h2", "fission_spectrum": "none"}])
+    assert f.mode == "text" and len(f.to_bytes()) > 1000
+    g8 = h2_gendf(h2_pendf, 8)
+    t = rustjoy.powr(g8, lib=2, iprint=1, materials=[
+        {"mat": 128, "name": "h2", "itrc": 1, "mti": 2, "values": [.1, .2, .3, .4, .5, .6, .7, 0]},
+        {"mat": 128, "name": "h2 again", "mti": 2}])
+    assert t.mode == "text" and len(t.to_bytes()) > 1000
+    cards = ("1 20260101 1 0 1 1 0/\n128/\n1 0 0 1.e10 1 3.4/\n2 1/\n92235/\n54135 2.1e-5 .065/\n"
+             "53135 2.9e-5 .063/\n.1 .2 .3 .4 .5 .6 .7 .8 .9 1. 1.1 1.2 1.3/\n")
+    c = rustjoy.powr(h2_gendf(h2_pendf, 9), lib=3, iprint=1, iclaps=1, cards=cards)
+    assert c.to_bytes().endswith(b"end \n")
+    for bad in (dict(lib=4, materials=[]), dict(lib=3, materials=[]), dict(lib=2, cards=""),
+                dict(lib=2, materials=[{"mat": 128, "x": 1}]), dict(lib=1, materials=[{"name": "no mat"}]),
+                dict(lib=2, materials=[{"mat": 128, "values": [0] * 9}])):
+        with pytest.raises(ValueError):
+            rustjoy.powr(g8, **bad)

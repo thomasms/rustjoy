@@ -1,6 +1,6 @@
 # Plan: a library API for rustjoy (tapes in, module, tapes out)
 
-Status: steps 1 to 7 and 8a done.
+Status: steps 1 to 8 done.
 
 ## Goal
 
@@ -157,10 +157,10 @@ with all tests passing and a local commit.
 * pytest: the nis deck in Python gives the stored checksums.
 * CI: build wheels for Linux x86-64 and macOS arm64 (maturin action).
 
-### [ ] 8. Typed functions for the other modules (2 sessions; mechanical)
+### [x] 8. Typed functions for the other modules (2 sessions; mechanical)
 
 * [x] 8a: thermr, purr, leapr, mixr, resxsr.
-* [ ] 8b: dtfr, gaminr, groupr, powr.
+* [x] 8b: dtfr, gaminr, groupr, powr.
 * Each one also in Python, with a test against the command.
 
 ### [ ] 9. Use it in nis (optional; small)
@@ -427,3 +427,44 @@ different tapes). Its split run gave the same tapes, so it is not affected.
   corpus for dtfr and powr). The same pattern: an options struct, cards in
   the order that the module reads them, a reference test in Rust and in
   Python.
+
+### Step 8b (done)
+
+* `src/api.rs`: `gaminr(endf, pendf, &GaminrOpts, ..)` (out 22; one or more
+  materials, each with the same reaction list; `auto` (default true)
+  adds the card `-1/`, all the standard reactions), `groupr(endf, pendf,
+  &GrouprOpts, ..)` (one material; out 22; the reaction list (MF, MT or
+  `None` for all the reactions of MF, name) is used for each temperature),
+  `dtfr(gendf, pendf: Option, &DtfrOpts, ..) -> DtfrOutput` (out 22, always
+  text; the plot tape on 23 when `plot` is set) and `powr(gendf, &PowrOpts,
+  ..)` (out 21, always text). `GaminrOpts`, `GrouprOpts` (with
+  `GrouprFlux`) and `DtfrOpts` implement `Default` (NJOY defaults; binary
+  output tapes).
+* Not supported (use `deck::run_module`): an input gout tape (gaminr
+  `ngam1`, groupr `ngout1`, so also a negative groupr MAT), groupr `iwt`
+  0 (the flux from a tape) and the flux tape `ninwt` (always 0), the groupr
+  card 9a (`mfd` -1; use the `mfd` 10000000+ form).
+* `powr`: `PowrLib::Fast(Vec<PowrFast>)` (lib 1) and
+  `PowrLib::Thermal(Vec<PowrThermal>)` (lib 2) are typed. lib 3 is
+  `PowrLib::Cpm(String)`, the deck cards after card 2: which cards follow
+  depends on the card values and on the data on the GENDF tape.
+* Python: `gaminr(endf, pendf, *, materials, ...)`, `groupr(endf, pendf, *,
+  ..., reactions, flux=dict|None)`, `dtfr(gendf, pendf|None, *, ...,
+  plot)` (a tuple with `plot=True`, as heatr) and `powr(gendf, *, lib,
+  materials=[dict] (lib 1, 2) | cards=str (lib 3))`. Stubs: `GrouprFlux`,
+  `PowrFast` and `PowrThermal` are `TypedDict`s.
+* Tests: `tests/api_typed.rs`: photon-gaminr (reconr with two materials
+  through `run_module`, then gaminr and dtfr) and fe-groupr as function
+  calls give the NJOY2016 reference tapes; groupr with gamma groups, the
+  flux calculator and `iwt` -4, and powr lib 1, 2 and 3 on H-2 GENDF
+  tapes, give the same tapes as their decks. `python/tests`: the same
+  examples (the Python photon test joins two one-material text PENDF tapes:
+  the result is the NJOY2016 tape31), groupr with the flux calculator, the
+  three powr libraries and the new `ValueError` checks.
+* Found: moder (`select_materials`) does not stop when it must copy MAT 1
+  (the MAT number of the tape label record) from a photon PENDF tape. The
+  `rustjoy` command does the same with the deck. Not checked against
+  NJOY2016 (no Fortran binary here); not changed.
+* Checked: `cargo test --release` passes; pytest passes (17 tests) with
+  `maturin develop`.
+* Next: step 9 (optional): use the package in nis.

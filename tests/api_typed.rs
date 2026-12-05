@@ -7,9 +7,10 @@
 //!   unresr) gives the NJOY2016 reference tapes.
 //! * The nis deck (moder, reconr, broadr, unresr, heatr two times, gaspr) as
 //!   function calls gives the same tapes as the deck.
-//! * The examples of thermr, purr, leapr, mixr and resxsr as function calls
-//!   give the NJOY2016 reference tapes of each deck; a free-gas thermr call
-//!   gives the same tape as its deck.
+//! * The examples of thermr, purr, leapr, mixr, resxsr, gaminr, dtfr and
+//!   groupr as function calls give the NJOY2016 reference tapes of each
+//!   deck; a free-gas thermr call, a groupr call with the flux calculator
+//!   and powr calls give the same tapes as their decks.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,8 +21,9 @@ mod common;
 use common::{mask_tape, mask_text, sha256_hex};
 
 use rustjoy::api::{
-    self, BroadrOpts, DataKind, HeatrOpts, LeaprOpts, LeaprTemp, MixrOpts, PurrOpts, ReconrOpts, ResxsrOpts, SelectOpts,
-    TapeOutput, ThermrOpts, UnresrOpts,
+    self, BroadrOpts, DataKind, DtfrOpts, GaminrOpts, GrouprFlux, GrouprOpts, HeatrOpts, LeaprOpts, LeaprTemp, MixrOpts,
+    PowrFast, PowrLib, PowrOpts, PowrThermal, PurrOpts, ReconrOpts, ResxsrOpts, SelectOpts, TapeOutput, ThermrOpts,
+    UnresrOpts,
 };
 use rustjoy::deck::Options;
 use rustjoy::tape::{Mode, Tape};
@@ -542,4 +544,211 @@ fn resxsr_gives_the_reference_tapes() {
     let t30 = api::resxsr(&[&t22], &x, &o).unwrap().tape;
     assert_eq!(t30.mode, Mode::Binary);
     check_reference("sn119-resxsr", &[("tape21", &t21), ("tape22", &t22), ("tape30", &t30)]);
+}
+
+/// `examples/photon-gaminr` as function calls (reconr with two materials
+/// through `run_module`, then gaminr and dtfr) gives the NJOY2016 tapes.
+#[test]
+fn photon_gaminr_dtfr_give_the_reference_tapes() {
+    let o = opts();
+    let cards = "30 31/\n'pendf tape for photon interaction cross sections from dlc7e'/\n\
+                 1 1 0/\n.001/\n'1-hydrogen'/\n92 1 0/\n.001/\n'92-uranium'/\n0/\n";
+    let mut r = rustjoy::deck::run_module("reconr", cards, [("tape30".to_string(), example_tape("photon-gaminr", "tape30"))], &o)
+        .unwrap();
+    let t31 = r.tapes.remove("tape31").unwrap();
+    let g = GaminrOpts {
+        materials: vec![1, 92],
+        igg: 3,
+        iwt: 3,
+        lord: 4,
+        iprint: 1,
+        title: "12 group photon interaction library".into(),
+        output: Mode::Text,
+        ..Default::default()
+    };
+    let t33 = api::gaminr(&example_tape("photon-gaminr", "tape32"), &t31, &g, &o).unwrap().tape;
+    let d = DtfrOpts {
+        iprint: 1,
+        ifilm: 1,
+        nlmax: 5,
+        ng: 12,
+        iptotl: 4,
+        ipingp: 5,
+        itabl: 16,
+        edit_names: vec!["pheat".into()],
+        edits: vec![(1, 621, 1)],
+        materials: vec![("h".into(), 1, 1, 0.0), ("u".into(), 92, 1, 0.0)],
+        plot: true,
+        ..Default::default()
+    };
+    let r = api::dtfr(&t33, Some(&t31), &d, &o).unwrap();
+    let t36 = r.plot.unwrap();
+    check_reference("photon-gaminr", &[("tape31", &t31), ("tape33", &t33), ("tape34", &r.tape), ("tape36", &t36)]);
+}
+
+/// The 141 group bounds of `examples/fe-groupr/input`.
+fn fe_groups() -> Vec<f64> {
+    let text = fs::read_to_string(examples_dir().join("fe-groupr").join("input")).unwrap();
+    let mut lines = text.lines().skip_while(|l| l.trim() != "140 /").skip(1);
+    let mut v = Vec::new();
+    for l in &mut lines {
+        v.extend(l.trim_end_matches(" /").split_whitespace().map(|x| x.parse::<f64>().unwrap()));
+        if l.ends_with('/') {
+            break;
+        }
+    }
+    assert_eq!(v.len(), 141);
+    v
+}
+
+/// `examples/fe-groupr` as function calls gives the NJOY2016 tapes.
+#[test]
+fn fe_groupr_gives_the_reference_tapes() {
+    let o = opts();
+    let t21 = api::to_binary(&example_tape("fe-groupr", "tape20"), &o).unwrap().tape;
+    let r = ReconrOpts { label: "PENDF for data from IRDF2".into(), ..ReconrOpts::new(2600, 0.1) };
+    let t22 = api::reconr(&t21, &r, &o).unwrap().tape;
+    let b = BroadrOpts {
+        temp1: Some(293.6),
+        thnmax: Some(6e7),
+        errmax: Some(0.003),
+        ..BroadrOpts::new(2600, &[300.0], 0.001)
+    };
+    let t23 = api::broadr(&t21, &t22, &b, &o).unwrap().tape;
+    let g = GrouprOpts {
+        mat: 2600,
+        ign: 1,
+        igg: 0,
+        iwt: 2,
+        lord: 0,
+        title: "Fe Reactions".into(),
+        temperatures: vec![300.0],
+        sigma_zeros: vec![1e10],
+        neutron_groups: fe_groups(),
+        reactions: vec![(10, None, String::new())],
+        output: Mode::Text,
+        ..Default::default()
+    };
+    let t31 = api::groupr(&t21, &t23, &g, &o).unwrap().tape;
+    let names = [
+        (40240510, "(n,x) 24051 production"),
+        (40250540, "(n,x) 25054 production"),
+        (40250560, "(n,x) 25056 production"),
+        (40260530, "(n,x) 26053 production"),
+    ];
+    let g2 = GrouprOpts { reactions: names.iter().map(|&(mf, n)| (mf, Some(5), n.to_string())).collect(), ..g };
+    let t32 = api::groupr(&t21, &t23, &g2, &o).unwrap().tape;
+    check_reference(
+        "fe-groupr",
+        &[("tape21", &t21), ("tape22", &t22), ("tape23", &t23), ("tape31", &t31), ("tape32", &t32)],
+    );
+}
+
+/// The H-2 PENDF tape at 300 K (binary), from the ENDF tape (binary).
+fn h2_pendf(o: &Options) -> (Tape, Tape) {
+    let e = api::to_binary(&endf("n-001_H_002-ENDF8.0.endf"), o).unwrap().tape;
+    let p = api::reconr(&e, &ReconrOpts::new(128, 0.005), o).unwrap().tape;
+    let p = api::broadr(&e, &p, &BroadrOpts::new(128, &[300.0], 0.005), o).unwrap().tape;
+    (e, p)
+}
+
+/// A groupr call with gamma groups, the flux calculator and a read-in
+/// weight function gives the same tape as its deck.
+#[test]
+fn groupr_flux_calculator_same_as_deck() {
+    let o = opts();
+    let (e, p) = h2_pendf(&o);
+    let g = GrouprOpts {
+        mat: 128,
+        ign: 3,
+        igg: 1,
+        iwt: -4,
+        lord: 1,
+        iprint: 0,
+        title: "h-2 flux".into(),
+        temperatures: vec![300.0],
+        sigma_zeros: vec![1e10, 10.0],
+        gamma_groups: vec![1e4, 1e6, 2e7],
+        weight: vec![0.1, 0.025, 8.2e5, 1.4e6],
+        flux: Some(GrouprFlux { fehi: 1e4, sigpot: 3.4, nflmax: 2000, ..Default::default() }),
+        reactions: vec![(3, None, String::new()), (6, Some(2), "elastic".into()), (16, Some(102), "gamma".into())],
+        ..Default::default()
+    };
+    let r = api::groupr(&e, &p, &g, &o).unwrap();
+    let cards = "-20 -21 0 -22/\n128 3 1 -4 1 1 2 0/\n'h-2 flux'/\n300/\n1e10 10/\n2/\n1e4 1e6 2e7/\n\
+                 1e4 3.4 2000 0/\n.1 .025 8.2e5 1.4e6/\n3/\n6 2 'elastic'/\n16 102 'gamma'/\n0/\n0/\n";
+    check_same_as_deck("groupr_flux", &r, "tape22", "groupr", cards, &[("tape20", &e), ("tape21", &p)]);
+}
+
+/// The H-2 GENDF tape in the group structure `ign` (binary), for powr.
+fn h2_gendf(ign: i32, o: &Options) -> Tape {
+    let (e, p) = h2_pendf(o);
+    let g = GrouprOpts {
+        mat: 128,
+        ign,
+        iwt: 3,
+        lord: 1,
+        iprint: 0,
+        title: "gendf".into(),
+        temperatures: vec![300.0],
+        sigma_zeros: vec![1e10],
+        reactions: vec![(3, None, String::new()), (6, None, String::new())],
+        ..Default::default()
+    };
+    api::groupr(&e, &p, &g, o).unwrap().tape
+}
+
+/// powr calls (the fast, thermal and CPM libraries) give the same tapes as
+/// their decks.
+#[test]
+fn powr_same_as_deck() {
+    let o = opts();
+    let g = h2_gendf(6, &o);
+    let f = PowrOpts {
+        lib: PowrLib::Fast(vec![PowrFast {
+            mat: 128,
+            name: "h2".into(),
+            fission_spectrum: "none".into(),
+            ..Default::default()
+        }]),
+        iprint: 1,
+        iclaps: 0,
+    };
+    let r = api::powr(&g, &f, &o).unwrap();
+    let cards = "-20 21/\n1 1 0/\n128 300./\n'h2'/\n'none'/\n0/\n";
+    check_same_as_deck("powr_fast", &r, "tape21", "powr", cards, &[("tape20", &g)]);
+
+    let g = h2_gendf(8, &o);
+    let t = PowrOpts {
+        lib: PowrLib::Thermal(vec![
+            PowrThermal {
+                mat: 128,
+                name: "h2".into(),
+                itrc: 1,
+                mti: 2,
+                values: vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.0],
+                ..Default::default()
+            },
+            PowrThermal { mat: 128, name: "h2 again".into(), mti: 2, ..Default::default() },
+        ]),
+        iprint: 1,
+        iclaps: 0,
+    };
+    let r = api::powr(&g, &t, &o).unwrap();
+    let cards = "-20 21/\n2 1/\n128 300 'h2'/\n1 2 0/\n.1 .2 .3 .4 .5 .6 .7 0./\n\
+                 128 300 'h2 again'/\n0 2 0/\n/\n0/\n";
+    check_same_as_deck("powr_thermal", &r, "tape21", "powr", cards, &[("tape20", &g)]);
+
+    let g = h2_gendf(9, &o);
+    let cpm = "1 20260101 1 0 1 1 0/\n128/\n1 0 0 1.e10 1 3.4/\n2 1/\n92235/\n54135 2.1e-5 .065/\n\
+               53135 2.9e-5 .063/\n.1 .2 .3 .4 .5 .6 .7 .8 .9 1. 1.1 1.2 1.3/\n";
+    let c = PowrOpts { lib: PowrLib::Cpm(cpm.into()), iprint: 1, iclaps: 1 };
+    let r = api::powr(&g, &c, &o).unwrap();
+    // The CPM output for H-2 is short (507 bytes): compare it without
+    // check_same_as_deck (which wants more than 1000 bytes).
+    let deck = format!("powr\n-20 21/\n3 1 1/\n{}stop\n", cpm);
+    let (_, files) = run_deck("powr_cpm", &deck, &[("tape20", &g)]);
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["tape21"]);
+    assert!(mask_tape(&r.tape.to_bytes()) == files["tape21"]);
+    assert!(r.tape.to_bytes().ends_with(b"end \n"));
 }

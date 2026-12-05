@@ -13,8 +13,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
 use njoy::api::{
-    self, BroadrOpts, DataKind, HeatrOpts, LeaprOpts, LeaprSecondary, LeaprTemp, MixrOpts, PurrOpts, ReconrOpts,
-    ResxsrOpts, SelectOpts, TapeOutput, ThermrOpts, UnresrOpts,
+    self, BroadrOpts, DataKind, DtfrOpts, GaminrOpts, GrouprFlux, GrouprOpts, HeatrOpts, LeaprOpts, LeaprSecondary,
+    LeaprTemp, MixrOpts, PowrFast, PowrLib, PowrOpts, PowrThermal, PurrOpts, ReconrOpts, ResxsrOpts, SelectOpts,
+    TapeOutput, ThermrOpts, UnresrOpts,
 };
 use njoy::deck::{self, Options};
 use njoy::tape::{self, Mode};
@@ -684,6 +685,324 @@ fn resxsr(
 }
 
 // ---------------------------------------------------------------------------
+// gaminr, groupr
+
+/// Multigroup photon interaction cross sections. `endf` is the photon ENDF
+/// tape, `pendf` its PENDF tape. Each material in `materials` uses the
+/// reaction list `reactions` (a list of (MF, MT, name)); with `auto=True`
+/// all the standard reactions follow the list. Returns the GENDF tape.
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, materials, igg, iwt, lord, title="", iprint=1, groups=Vec::new(),
+                    weight=Vec::new(), reactions=Vec::new(), auto=true, output="binary", threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn gaminr(
+    py: Python<'_>,
+    endf: &Bound<'_, Tape>,
+    pendf: &Bound<'_, Tape>,
+    materials: Vec<i32>,
+    igg: i32,
+    iwt: i32,
+    lord: i32,
+    title: &str,
+    iprint: i32,
+    groups: Vec<f64>,
+    weight: Vec<f64>,
+    reactions: Vec<(i32, i32, String)>,
+    auto: bool,
+    output: &str,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    if materials.is_empty() || materials.iter().any(|&m| m <= 0) {
+        return Err(PyValueError::new_err("gaminr: one or more materials, each positive"));
+    }
+    if reactions.iter().any(|r| r.0 <= 0) {
+        return Err(PyValueError::new_err("gaminr: a reaction MF must be positive"));
+    }
+    let g = GaminrOpts {
+        materials,
+        igg,
+        iwt,
+        lord,
+        iprint,
+        title: title.to_string(),
+        groups,
+        weight,
+        reactions,
+        auto,
+        output: parse_mode(output)?,
+    };
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    run(py, || api::gaminr(&e, &p, &g, &o)).map(Tape::from_output)
+}
+
+/// The groupr flux calculator input from a dict (the keys are the
+/// `GrouprFlux` fields).
+fn groupr_flux(d: &Bound<'_, PyAny>) -> PyResult<GrouprFlux> {
+    let d = d.cast::<PyDict>().map_err(|_| PyValueError::new_err("groupr: flux must be a dict"))?;
+    let mut f = GrouprFlux::default();
+    for (k, v) in d.iter() {
+        let k: String = k.extract()?;
+        match k.as_str() {
+            "fehi" => f.fehi = v.extract()?,
+            "sigpot" => f.sigpot = v.extract()?,
+            "nflmax" => f.nflmax = v.extract()?,
+            "jsigz" => f.jsigz = v.extract()?,
+            "alpha2" => f.alpha2 = v.extract()?,
+            "sam" => f.sam = v.extract()?,
+            "beta" => f.beta = v.extract()?,
+            "alpha3" => f.alpha3 = v.extract()?,
+            "gamma" => f.gamma = v.extract()?,
+            _ => return Err(PyValueError::new_err(format!("groupr: unknown flux key {:?}", k))),
+        }
+    }
+    Ok(f)
+}
+
+/// Multigroup cross sections (GENDF) for one material. `reactions` is the
+/// list of (MF, MT or None for all the reactions of MF, name) for each
+/// temperature. `flux` (a dict with the keys fehi, sigpot, nflmax, jsigz,
+/// alpha2, sam, beta, alpha3 and gamma) is needed when (and only when)
+/// `iwt` is negative. Returns the GENDF tape.
+#[pyfunction]
+#[pyo3(signature = (endf, pendf, *, mat, ign, igg, iwt, lord, temperatures, sigma_zeros, reactions, title="",
+                    iprint=1, ismooth=1, neutron_groups=Vec::new(), gamma_groups=Vec::new(),
+                    weight=Vec::new(), flux=None, output="binary", threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn groupr(
+    py: Python<'_>,
+    endf: &Bound<'_, Tape>,
+    pendf: &Bound<'_, Tape>,
+    mat: i32,
+    ign: i32,
+    igg: i32,
+    iwt: i32,
+    lord: i32,
+    temperatures: Vec<f64>,
+    sigma_zeros: Vec<f64>,
+    reactions: Vec<(i32, Option<i32>, String)>,
+    title: &str,
+    iprint: i32,
+    ismooth: i32,
+    neutron_groups: Vec<f64>,
+    gamma_groups: Vec<f64>,
+    weight: Vec<f64>,
+    flux: Option<Bound<'_, PyAny>>,
+    output: &str,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    if mat <= 0 {
+        return Err(PyValueError::new_err("groupr: the material must be positive"));
+    }
+    if iwt == 0 {
+        return Err(PyValueError::new_err("groupr: iwt 0 (the flux from a tape) is not supported"));
+    }
+    if (iwt < 0) != flux.is_some() {
+        return Err(PyValueError::new_err("groupr: flux is needed when (and only when) iwt is negative"));
+    }
+    if temperatures.is_empty() || sigma_zeros.is_empty() {
+        return Err(PyValueError::new_err("groupr: no temperature or sigma zero"));
+    }
+    if reactions.iter().any(|r| r.0 <= 0) {
+        return Err(PyValueError::new_err("groupr: a reaction MF must be positive"));
+    }
+    let g = GrouprOpts {
+        mat,
+        ign,
+        igg,
+        iwt,
+        lord,
+        iprint,
+        ismooth,
+        title: title.to_string(),
+        temperatures,
+        sigma_zeros,
+        neutron_groups,
+        gamma_groups,
+        weight,
+        flux: flux.as_ref().map(groupr_flux).transpose()?,
+        reactions,
+        output: parse_mode(output)?,
+    };
+    let (e, p, o) = (get(endf), get(pendf), options(threads)?);
+    run(py, || api::groupr(&e, &p, &g, &o)).map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
+// dtfr, powr
+
+/// DTF format tables from a GENDF tape (`pendf` can be None). `edits` is a
+/// list of (position, MT, multiplicity); `materials` is a list of (name,
+/// MAT, sigma zero index, temperature). Returns the output tape (text), or,
+/// with `plot=True`, the tuple (output tape, plot tape).
+#[pyfunction]
+#[pyo3(signature = (gendf, pendf, *, materials, iprint=0, ifilm=0, iedit=0, nlmax=0, ng=0, iptotl=0,
+                    ipingp=0, itabl=0, nthrm=0, mti=0, mtc=0, nlc=0, edit_names=Vec::new(),
+                    edits=Vec::new(), nptabl=0, ngp=0, plot=false, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn dtfr<'py>(
+    py: Python<'py>,
+    gendf: &Bound<'py, Tape>,
+    pendf: Option<Bound<'py, Tape>>,
+    materials: Vec<(String, i32, i32, f64)>,
+    iprint: i32,
+    ifilm: i32,
+    iedit: i32,
+    nlmax: i32,
+    ng: i32,
+    iptotl: i32,
+    ipingp: i32,
+    itabl: i32,
+    nthrm: i32,
+    mti: i32,
+    mtc: i32,
+    nlc: i32,
+    edit_names: Vec<String>,
+    edits: Vec<(i32, i32, i32)>,
+    nptabl: i32,
+    ngp: i32,
+    plot: bool,
+    threads: Option<usize>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if materials.iter().any(|m| m.1 == 0) {
+        return Err(PyValueError::new_err("dtfr: a material must not be 0"));
+    }
+    let d = DtfrOpts {
+        iprint,
+        ifilm,
+        iedit,
+        nlmax,
+        ng,
+        iptotl,
+        ipingp,
+        itabl,
+        nthrm,
+        mti,
+        mtc,
+        nlc,
+        edit_names,
+        edits,
+        nptabl,
+        ngp,
+        materials,
+        plot,
+    };
+    let (g, p, o) = (get(gendf), pendf.as_ref().map(get), options(threads)?);
+    let r = run(py, || api::dtfr(&g, p.as_ref(), &d, &o))?;
+    let tape = Tape::from_run(r.tape, &r.listing, &r.terminal);
+    match r.plot {
+        Some(pl) => Ok((tape, Tape::from_run(pl, &r.listing, &r.terminal)).into_pyobject(py)?.into_any()),
+        None => Ok(Bound::new(py, tape)?.into_any()),
+    }
+}
+
+/// A dict as a list of (key, value), with a check that the keys are in
+/// `keys` and that `mat` is there.
+fn powr_items<'py>(d: &Bound<'py, PyAny>, keys: &[&str]) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    let d = d.cast::<PyDict>().map_err(|_| PyValueError::new_err("powr: a material must be a dict"))?;
+    let mut items = Vec::new();
+    for (k, v) in d.iter() {
+        let k: String = k.extract()?;
+        if !keys.contains(&k.as_str()) {
+            return Err(PyValueError::new_err(format!("powr: unknown material key {:?}", k)));
+        }
+        items.push((k, v));
+    }
+    if !items.iter().any(|(k, _)| k == "mat") {
+        return Err(PyValueError::new_err("powr: a material dict needs the key \"mat\""));
+    }
+    Ok(items)
+}
+
+/// A powr fast library material from a dict (the keys are the `PowrFast`
+/// fields).
+fn powr_fast(d: &Bound<'_, PyAny>) -> PyResult<PowrFast> {
+    let mut m = PowrFast::default();
+    for (k, v) in powr_items(d, &["mat", "rtemp", "iff", "nsgz", "izref", "name", "fission_spectrum"])? {
+        match k.as_str() {
+            "mat" => m.mat = v.extract()?,
+            "rtemp" => m.rtemp = v.extract()?,
+            "iff" => m.iff = v.extract()?,
+            "nsgz" => m.nsgz = v.extract()?,
+            "izref" => m.izref = v.extract()?,
+            "name" => m.name = v.extract()?,
+            _ => m.fission_spectrum = v.extract()?,
+        }
+    }
+    if m.mat <= 0 {
+        return Err(PyValueError::new_err("powr: a material must be positive"));
+    }
+    Ok(m)
+}
+
+/// A powr thermal library material from a dict (the keys are the
+/// `PowrThermal` fields).
+fn powr_thermal(d: &Bound<'_, PyAny>) -> PyResult<PowrThermal> {
+    let mut m = PowrThermal::default();
+    for (k, v) in powr_items(d, &["mat", "idtemp", "name", "itrc", "mti", "mtc", "values"])? {
+        match k.as_str() {
+            "mat" => m.mat = v.extract()?,
+            "idtemp" => m.idtemp = v.extract()?,
+            "name" => m.name = v.extract()?,
+            "itrc" => m.itrc = v.extract()?,
+            "mti" => m.mti = v.extract()?,
+            "mtc" => m.mtc = v.extract()?,
+            _ => m.values = v.extract()?,
+        }
+    }
+    if m.mat == 0 {
+        return Err(PyValueError::new_err("powr: a material must not be 0"));
+    }
+    if m.values.len() > 8 {
+        return Err(PyValueError::new_err("powr: more than 8 values"));
+    }
+    Ok(m)
+}
+
+/// The materials of powr lib 1 or 2, made with `f`.
+fn powr_list<T>(
+    materials: &Option<Bound<'_, PyAny>>,
+    cards: &Option<String>,
+    f: fn(&Bound<'_, PyAny>) -> PyResult<T>,
+) -> PyResult<Vec<T>> {
+    match (materials, cards) {
+        (Some(m), None) => m.try_iter()?.map(|d| f(&d?)).collect(),
+        _ => Err(PyValueError::new_err("powr: lib 1 and 2 take materials (and no cards)")),
+    }
+}
+
+/// Input for the EPRI-CELL and EPRI-CPM codes from a GENDF tape. `lib` 1
+/// (fast) and 2 (thermal) take `materials`, a list of dicts (lib 1 keys:
+/// mat, rtemp, iff, nsgz, izref, name, fission_spectrum; lib 2 keys: mat,
+/// idtemp, name, itrc, mti, mtc, values). `lib` 3 (CPM) takes `cards`, the
+/// deck cards after card 2. Returns the output tape (text).
+#[pyfunction]
+#[pyo3(signature = (gendf, *, lib, materials=None, cards=None, iprint=0, iclaps=0, threads=None))]
+#[allow(clippy::too_many_arguments)]
+fn powr(
+    py: Python<'_>,
+    gendf: &Bound<'_, Tape>,
+    lib: i32,
+    materials: Option<Bound<'_, PyAny>>,
+    cards: Option<String>,
+    iprint: i32,
+    iclaps: i32,
+    threads: Option<usize>,
+) -> PyResult<Tape> {
+    let lib = match lib {
+        1 => PowrLib::Fast(powr_list(&materials, &cards, powr_fast)?),
+        2 => PowrLib::Thermal(powr_list(&materials, &cards, powr_thermal)?),
+        3 => match (&materials, cards) {
+            (None, Some(c)) => PowrLib::Cpm(c),
+            _ => return Err(PyValueError::new_err("powr: lib 3 takes cards (and no materials)")),
+        },
+        _ => return Err(PyValueError::new_err(format!("powr: lib must be 1, 2 or 3, not {}", lib))),
+    };
+    let p = PowrOpts { lib, iprint, iclaps };
+    let (g, o) = (get(gendf), options(threads)?);
+    run(py, || api::powr(&g, &p, &o)).map(Tape::from_output)
+}
+
+// ---------------------------------------------------------------------------
 
 #[pymodule]
 fn rustjoy(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -702,6 +1021,10 @@ fn rustjoy(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(leapr, m)?)?;
     m.add_function(wrap_pyfunction!(mixr, m)?)?;
     m.add_function(wrap_pyfunction!(resxsr, m)?)?;
+    m.add_function(wrap_pyfunction!(gaminr, m)?)?;
+    m.add_function(wrap_pyfunction!(groupr, m)?)?;
+    m.add_function(wrap_pyfunction!(dtfr, m)?)?;
+    m.add_function(wrap_pyfunction!(powr, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

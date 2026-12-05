@@ -239,3 +239,168 @@ def resxsr(
     threads: Optional[int] = None,
 ) -> Tape:
     """materials: (name, MAT, index in tapes). Returns a binary RESXS file."""
+
+def gaminr(
+    endf: Tape,
+    pendf: Tape,
+    *,
+    materials: Sequence[int],
+    igg: int,
+    iwt: int,
+    lord: int,
+    title: str = "",
+    iprint: int = 1,
+    groups: Sequence[float] = (),
+    weight: Sequence[float] = (),
+    reactions: Sequence[Tuple[int, int, str]] = (),
+    auto: bool = True,
+    output: Mode = "binary",
+    threads: Optional[int] = None,
+) -> Tape:
+    """Each material uses reactions (MF, MT, name); with auto=True all the
+    standard reactions follow. Returns the GENDF tape."""
+
+class GrouprFlux(TypedDict, total=False):
+    fehi: float
+    sigpot: float
+    nflmax: int
+    jsigz: int
+    alpha2: float
+    sam: float
+    beta: float
+    alpha3: float
+    gamma: float
+
+def groupr(
+    endf: Tape,
+    pendf: Tape,
+    *,
+    mat: int,
+    ign: int,
+    igg: int,
+    iwt: int,
+    lord: int,
+    temperatures: Sequence[float],
+    sigma_zeros: Sequence[float],
+    reactions: Sequence[Tuple[int, Optional[int], str]],
+    title: str = "",
+    iprint: int = 1,
+    ismooth: int = 1,
+    neutron_groups: Sequence[float] = (),
+    gamma_groups: Sequence[float] = (),
+    weight: Sequence[float] = (),
+    flux: Optional[GrouprFlux] = None,
+    output: Mode = "binary",
+    threads: Optional[int] = None,
+) -> Tape:
+    """reactions: (MF, MT or None for all the reactions of MF, name), for
+    each temperature. flux is needed when (and only when) iwt < 0; iwt 0 is
+    not supported. Returns the GENDF tape."""
+
+@overload
+def dtfr(
+    gendf: Tape,
+    pendf: Optional[Tape],
+    *,
+    materials: Sequence[Tuple[str, int, int, float]],
+    iprint: int = 0,
+    ifilm: int = 0,
+    iedit: int = 0,
+    nlmax: int = 0,
+    ng: int = 0,
+    iptotl: int = 0,
+    ipingp: int = 0,
+    itabl: int = 0,
+    nthrm: int = 0,
+    mti: int = 0,
+    mtc: int = 0,
+    nlc: int = 0,
+    edit_names: Sequence[str] = (),
+    edits: Sequence[Tuple[int, int, int]] = (),
+    nptabl: int = 0,
+    ngp: int = 0,
+    plot: Literal[False] = False,
+    threads: Optional[int] = None,
+) -> Tape:
+    """materials: (name, MAT, sigma zero index, temperature); edits:
+    (position, MT, multiplicity). Returns the output tape (text)."""
+@overload
+def dtfr(
+    gendf: Tape,
+    pendf: Optional[Tape],
+    *,
+    materials: Sequence[Tuple[str, int, int, float]],
+    iprint: int = 0,
+    ifilm: int = 0,
+    iedit: int = 0,
+    nlmax: int = 0,
+    ng: int = 0,
+    iptotl: int = 0,
+    ipingp: int = 0,
+    itabl: int = 0,
+    nthrm: int = 0,
+    mti: int = 0,
+    mtc: int = 0,
+    nlc: int = 0,
+    edit_names: Sequence[str] = (),
+    edits: Sequence[Tuple[int, int, int]] = (),
+    nptabl: int = 0,
+    ngp: int = 0,
+    plot: Literal[True],
+    threads: Optional[int] = None,
+) -> Tuple[Tape, Tape]:
+    """Returns (output tape, plot tape)."""
+
+class _PowrMat(TypedDict):
+    mat: int
+
+class PowrFast(_PowrMat, total=False):
+    rtemp: float
+    iff: int
+    nsgz: int
+    izref: int
+    name: str
+    fission_spectrum: str
+
+class PowrThermal(_PowrMat, total=False):
+    idtemp: int
+    name: str
+    itrc: int
+    mti: int
+    mtc: int
+    values: Sequence[float]
+    """Up to 8: xi, alpha, mubar, nu, kappa fission, kappa capture, lambda,
+    sigma s."""
+
+@overload
+def powr(
+    gendf: Tape,
+    *,
+    lib: Literal[1],
+    materials: Sequence[PowrFast],
+    iprint: int = 0,
+    iclaps: int = 0,
+    threads: Optional[int] = None,
+) -> Tape: ...
+@overload
+def powr(
+    gendf: Tape,
+    *,
+    lib: Literal[2],
+    materials: Sequence[PowrThermal],
+    iprint: int = 0,
+    iclaps: int = 0,
+    threads: Optional[int] = None,
+) -> Tape: ...
+@overload
+def powr(
+    gendf: Tape,
+    *,
+    lib: Literal[3],
+    cards: str,
+    iprint: int = 0,
+    iclaps: int = 0,
+    threads: Optional[int] = None,
+) -> Tape:
+    """cards: the deck cards after card 2 (they depend on the data on the
+    tape). Returns the output tape (text)."""
